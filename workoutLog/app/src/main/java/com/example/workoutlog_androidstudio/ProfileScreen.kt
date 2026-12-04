@@ -1,6 +1,7 @@
 package com.example.workoutlog_androidstudio
 
 import androidx.compose.foundation.background
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,6 +82,7 @@ fun ProfileScreen(
     onOpenTargets: () -> Unit,
     onOpenTrainingPlan: () -> Unit = {},
     onOpenAccountDetails: () -> Unit = {},
+    onOpenWeight: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
 
@@ -338,6 +340,8 @@ fun ProfileScreen(
                                         "$sign${"%.1f".format(Units.fromKg(delta))} ${Units.weightLabelUpper}"
                                     },
                                     modifier = Modifier.weight(1f),
+                                    // Tapping the weight opens the Weight page (log, history, reminder).
+                                    onClick = if (isEditing) null else onOpenWeight,
                                     editableField = if (isEditing) {
                                         { EditableStatField(value = editedWeight, onValueChange = { editedWeight = it }, keyboardType = KeyboardType.Decimal) }
                                     } else null
@@ -445,9 +449,10 @@ private fun BiometricStat(
     caption: String,
     modifier: Modifier = Modifier,
     badge: String? = null,
+    onClick: (() -> Unit)? = null,
     editableField: (@Composable () -> Unit)? = null
 ) {
-    Column(modifier = modifier) {
+    Column(modifier = if (onClick != null) modifier.clickable(onClick = onClick) else modifier) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(text = label, style = MaterialTheme.typography.labelSmall, color = AppTextMuted)
             if (badge != null) {
@@ -464,7 +469,19 @@ private fun BiometricStat(
         if (editableField != null) {
             editableField()
         } else {
-            Text(text = value.orEmpty(), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = AppTextPrimary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = value.orEmpty(),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = AppTextPrimary,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (onClick != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(Icons.Filled.ChevronRight, contentDescription = "Open", tint = AppTextMuted, modifier = Modifier.size(20.dp))
+                }
+            }
         }
         Spacer(modifier = Modifier.height(2.dp))
         Text(text = caption, style = MaterialTheme.typography.labelSmall, color = AppTextMuted)

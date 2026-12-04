@@ -1,16 +1,12 @@
 package com.example.workoutlog_androidstudio
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.slideOutHorizontally
@@ -73,7 +69,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import com.example.workoutlog_androidstudio.api.ExerciseResponse
 import com.example.workoutlog_androidstudio.api.NetworkClient
 import com.example.workoutlog_androidstudio.api.WorkoutTemplateSummaryResponse
@@ -104,6 +99,7 @@ private enum class MainTab { HOME, WORKOUTS, PROGRESS, PROFILE }
 private sealed class Screen {
     object Calendar : Screen()
     object Targets : Screen()
+    object Weight : Screen()
     object AllWorkouts : Screen()
     data class WorkoutDetail(val workout: WorkoutSummary) : Screen()
     data class TemplateDetail(val template: WorkoutTemplateSummaryResponse) : Screen()
@@ -113,13 +109,6 @@ private sealed class Screen {
 }
 
 class MainActivity : ComponentActivity() {
-    // Must be registered unconditionally before the activity reaches
-    // STARTED - a no-op callback either way, since a denial just means the
-    // ongoing notification silently never shows; nothing else in the app
-    // depends on it.
-    private val notificationPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Brings back a workout that was still in progress if Android killed
@@ -138,8 +127,11 @@ class MainActivity : ComponentActivity() {
         if (PendingWorkoutStore.mine.isNotEmpty()) OfflineSync.schedule(this)
         WorkoutNamer.init(this)
         GymReminderScheduler.reschedule(this)
+        WeightReminderStore.init(this)
+        WeightReminderScheduler.reschedule(this)
         enableEdgeToEdge()
-        requestNotificationPermissionIfNeeded()
+        // Notifications are asked for after sign-in, from a screen that says
+        // why (NotificationPrimerScreen), not the moment the app opens.
         handleIntent(intent)
         setContent {
             WorkoutLogTheme {
@@ -214,6 +206,16 @@ class MainActivity : ComponentActivity() {
                     } else {
                         StartupStatus(failed = startupFailed, onRetry = { startupAttempt++ })
                     }
+                    return@WorkoutLogTheme
+                }
+
+                // Notifications: asked once, after sign-in and onboarding,
+                // with the reasons first - never in the middle of a workout.
+                var showNotificationPrimer by remember {
+                    mutableStateOf(NotificationPrimerStore.shouldShow(this@MainActivity) && ActiveWorkoutState.workout == null)
+                }
+                if (showNotificationPrimer) {
+                    NotificationPrimerScreen(onFinished = { showNotificationPrimer = false })
                     return@WorkoutLogTheme
                 }
 
@@ -470,7 +472,8 @@ class MainActivity : ComponentActivity() {
                         ProfileScreen(
                             onOpenTargets = { push(Screen.Targets) },
                             onOpenTrainingPlan = { push(Screen.TrainingPlan) },
-                            onOpenAccountDetails = { push(Screen.AccountDetails) }
+                            onOpenAccountDetails = { push(Screen.AccountDetails) },
+                            onOpenWeight = { push(Screen.Weight) }
                         )
                     }
 
@@ -566,6 +569,9 @@ class MainActivity : ComponentActivity() {
                             }
                             Screen.Targets -> {
                                 TargetsScreen(onBack = { pop() })
+                            }
+                            Screen.Weight -> {
+                                WeightScreen(onBack = { pop() })
                             }
                             Screen.TrainingPlan -> {
                                 TrainingPlanScreen(onBack = { pop() })
@@ -739,16 +745,6 @@ class MainActivity : ComponentActivity() {
                 intent.getStringExtra(GymReminderReceiver.EXTRA_PLAN_LABEL) ?: ""
             // Consumed - don't start it again if the activity is recreated.
             intent.action = null
-        }
-    }
-
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
         }
     }
 }

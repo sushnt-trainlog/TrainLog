@@ -60,6 +60,7 @@ import com.example.workoutlog_androidstudio.api.UpdateProfileRequest
 import com.example.workoutlog_androidstudio.auth.AuthManager
 import com.example.workoutlog_androidstudio.auth.friendlyAuthError
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -446,6 +447,115 @@ private fun ChangePasswordSheet(visible: Boolean, onDismiss: () -> Unit) {
     }
 }
 
+/**
+ * Account details -> Email: a link goes to the new address and the email
+ * only changes once it's opened. Needs the current password, since Firebase
+ * only allows this right after signing in.
+ */
+@Composable
+private fun ChangeEmailSheet(visible: Boolean, currentEmail: String, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var newEmail by remember(visible) { mutableStateOf("") }
+    var password by remember(visible) { mutableStateOf("") }
+    var isSending by remember { mutableStateOf(false) }
+    var sentTo by remember(visible) { mutableStateOf<String?>(null) }
+    var error by remember(visible) { mutableStateOf<String?>(null) }
+    val clean = newEmail.trim()
+    val looksValid = android.util.Patterns.EMAIL_ADDRESS.matcher(clean).matches()
+
+    AppBottomSheet(visible = visible, onDismissRequest = { if (!isSending) onDismiss() }) {
+        Text("Change email", style = MaterialTheme.typography.titleLarge, color = AppTextPrimary)
+        Spacer(modifier = Modifier.height(8.dp))
+        if (sentTo != null) {
+            Text(
+                text = "Sent. Open the link in the email to $sentTo to finish. Then sign in again with that address. It can take a minute to arrive, so check spam too.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = AppTextSecondary
+            )
+        } else {
+            Text(
+                text = "Now: $currentEmail",
+                style = MaterialTheme.typography.bodyMedium,
+                color = AppTextSecondary
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            OutlinedTextField(
+                value = newEmail,
+                onValueChange = { newEmail = it.take(320); error = null },
+                singleLine = true,
+                placeholder = { Text("New email", color = AppTextMuted) },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Email
+                ),
+                modifier = Modifier.fillMaxWidth(),
+                colors = appTextFieldColors()
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it; error = null },
+                singleLine = true,
+                placeholder = { Text("Confirm your password", color = AppTextMuted) },
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Password
+                ),
+                modifier = Modifier.fillMaxWidth(),
+                colors = appTextFieldColors()
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "We'll send a link to the new address. Your email only changes once you open it, so a typo can't lock you out. Your workouts stay as they are.",
+                style = MaterialTheme.typography.bodySmall,
+                color = AppTextMuted
+            )
+        }
+        error?.let {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(it, style = MaterialTheme.typography.bodySmall, color = AppDanger)
+        }
+        Spacer(modifier = Modifier.height(20.dp))
+        Button(
+            onClick = {
+                if (sentTo != null) { onDismiss(); return@Button }
+                when {
+                    !looksValid -> { error = "That email address doesn't look right."; return@Button }
+                    clean.equals(currentEmail, ignoreCase = true) -> { error = "That's already your email."; return@Button }
+                }
+                scope.launch {
+                    isSending = true
+                    error = null
+                    try {
+                        AuthManager.reauthenticateWithPassword(password)
+                        AuthManager.sendEmailChangeLink(clean)
+                        sentTo = clean
+                    } catch (e: FirebaseAuthUserCollisionException) {
+                        error = "That email is already used by another TrainLog account."
+                    } catch (e: Exception) {
+                        error = friendlyAuthError(e)
+                    } finally {
+                        isSending = false
+                    }
+                }
+            },
+            enabled = !isSending && (sentTo != null || (clean.isNotEmpty() && password.isNotEmpty())),
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+        ) {
+            if (isSending) CircularProgressIndicator(color = Color.Black, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            else Text(if (sentTo != null) "Done" else "Send link", fontWeight = FontWeight.SemiBold)
+        }
+        if (sentTo == null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            TextButton(onClick = onDismiss, enabled = !isSending, modifier = Modifier.fillMaxWidth()) {
+                Text("Cancel", color = AppTextSecondary)
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Account details page
 // ---------------------------------------------------------------------------
@@ -463,6 +573,10 @@ fun AccountDetailsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
     var showRename by remember { mutableStateOf(false) }
     var showSex by remember { mutableStateOf(false) }
+    var showChangeEmail by remember { mutableStateOf(false) }
+    // Only email-and-password accounts change their email here; a Google
+    // account's address belongs to Google.
+    val canChangeEmail = AuthManager.usesPassword && !usesGoogle
 
     Column(
         modifier = modifier
@@ -495,7 +609,11 @@ fun AccountDetailsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
 
             SettingsLabel("SIGN-IN")
             SettingsGroup {
-                DetailRow(label = "EMAIL", value = user?.email ?: "–")
+                DetailRow(
+                    label = "EMAIL",
+                    value = user?.email ?: "–",
+                    onClick = if (canChangeEmail) ({ showChangeEmail = true }) else null
+                )
                 SettingsDivider()
                 DetailRow(label = "SIGNED IN WITH", value = signInMethod)
                 SettingsDivider()
@@ -536,6 +654,7 @@ fun AccountDetailsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
 
     RenameSheet(visible = showRename, current = profile?.name.orEmpty(), onDismiss = { showRename = false })
+    ChangeEmailSheet(visible = showChangeEmail, currentEmail = user?.email.orEmpty(), onDismiss = { showChangeEmail = false })
     AppBottomSheet(visible = showSex, onDismissRequest = { showSex = false }) {
         // The same picker the Profile used to show.
         SexSettingRow()
@@ -761,7 +880,7 @@ fun SettingsGlyph(kind: SettingsGlyphKind, modifier: Modifier = Modifier, color:
 // Leaving the app
 // ---------------------------------------------------------------------------
 
-private fun openNotificationSettings(context: Context) {
+internal fun openNotificationSettings(context: Context) {
     val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
         .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

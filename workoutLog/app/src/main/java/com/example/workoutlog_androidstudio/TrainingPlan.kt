@@ -464,7 +464,16 @@ class GymReminderReceiver : BroadcastReceiver() {
                 GymReminderScheduler.reschedule(context)
             }
             ACTION_SKIP -> NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
-            else -> GymReminderScheduler.reschedule(context) // boot, time set, time zone, app update
+            // The weekly weigh-in reminder (WeightReminder.kt) rides on this receiver too.
+            WeightReminderScheduler.ACTION_FIRE -> {
+                WeightReminderNotifier.showIfDue(context)
+                WeightReminderScheduler.reschedule(context)
+            }
+            else -> {
+                // boot, time set, time zone, app update
+                GymReminderScheduler.reschedule(context)
+                WeightReminderScheduler.reschedule(context)
+            }
         }
     }
 

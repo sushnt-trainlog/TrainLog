@@ -1,5 +1,6 @@
 package com.example.workoutlog_androidstudio
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -31,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -107,6 +109,8 @@ fun ExerciseHistoryScreen(
     LaunchedEffect(exerciseId) { reload() }
 
     val scope = rememberCoroutineScope()
+    var showAll by remember(exerciseId) { mutableStateOf(false) }
+    BackHandler(enabled = showAll) { showAll = false }
     var showMergePicker by remember(exerciseId) { mutableStateOf(false) }
 
     Column(
@@ -121,11 +125,13 @@ fun ExerciseHistoryScreen(
                 .padding(start = 12.dp, end = 12.dp, top = 24.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BackChevronRow(onBack = onBack, label = "EXERCISE ANALYTICS")
+            BackChevronRow(onBack = { if (showAll) showAll = false else onBack() }, label = "EXERCISE ANALYTICS")
             Spacer(modifier = Modifier.weight(1f))
             // Same exercise logged under two names? Combine them.
-            TextButton(onClick = { showMergePicker = true }) {
-                Text(text = "Merge", color = AppAccent, style = MaterialTheme.typography.labelLarge)
+            if (!showAll) {
+                TextButton(onClick = { showMergePicker = true }) {
+                    Text(text = "Merge", color = AppAccent, style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
 
@@ -155,7 +161,16 @@ fun ExerciseHistoryScreen(
                     )
                 }
             } else {
-                ExerciseHistoryContent(exerciseName = exerciseName, history = current)
+                if (showAll) {
+                    AllSessionsPage(exerciseName = exerciseName, history = current)
+                } else {
+                    ExerciseHistoryContent(
+                        exerciseId = exerciseId,
+                        exerciseName = exerciseName,
+                        history = current,
+                        onSeeAll = { showAll = true }
+                    )
+                }
             }
         }
     }
@@ -268,7 +283,12 @@ private fun personalRecords(history: ExerciseHistoryResponse): List<RecordTile> 
 }
 
 @Composable
-private fun ExerciseHistoryContent(exerciseName: String, history: ExerciseHistoryResponse) {
+private fun ExerciseHistoryContent(
+    exerciseId: Int,
+    exerciseName: String,
+    history: ExerciseHistoryResponse,
+    onSeeAll: () -> Unit
+) {
     val points = history.history
 
     var selectedRange by remember { mutableStateOf(HistoryTimeRange.THREE_MONTHS) }
@@ -458,7 +478,20 @@ private fun ExerciseHistoryContent(exerciseName: String, history: ExerciseHistor
             }
 
             Spacer(modifier = Modifier.height(28.dp))
-            SectionLabel("SESSION HISTORY · ${filtered.size}")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = points.size > 5, onClick = onSeeAll)
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionLabel("RECENT SESSIONS · ${minOf(filtered.size, 5)} OF ${points.size}")
+                Spacer(modifier = Modifier.weight(1f))
+                if (points.size > 5) {
+                    Text("See all", style = MaterialTheme.typography.labelMedium, color = AppAccent)
+                    Icon(Icons.Filled.ChevronRight, contentDescription = "See all sessions", tint = AppAccent, modifier = Modifier.size(20.dp))
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
         }
 
@@ -472,8 +505,9 @@ private fun ExerciseHistoryContent(exerciseName: String, history: ExerciseHistor
             }
         } else {
             val newestFirst = filtered.reversed()
-            items(newestFirst.size) { index ->
-                val (point, _) = newestFirst[index]
+            val recent = newestFirst.take(5)
+            items(recent.size) { index ->
+                val (point, _) = recent[index]
                 val key = "${point.date}|${point.totalVolumeKg}|${point.sets.size}"
                 val isOpen = expanded[key] ?: (index == 0)
                 SessionHistoryCard(
@@ -487,7 +521,12 @@ private fun ExerciseHistoryContent(exerciseName: String, history: ExerciseHistor
 
         item {
             Spacer(modifier = Modifier.height(20.dp))
-            BiomechanicsCard(muscleGroup = history.muscleGroup, modifier = Modifier.fillMaxWidth())
+            FormAndActivation(
+                exerciseId = exerciseId,
+                exerciseName = exerciseName,
+                muscleGroup = history.muscleGroup,
+                modifier = Modifier.fillMaxWidth()
+            )
             Spacer(modifier = Modifier.height(24.dp))
         }
     }
@@ -852,46 +891,110 @@ private fun formatSetLoad(weightKg: Double?): String {
     return "${Units.weightText(weightKg)} ${Units.weightLabelUpper}"
 }
 
-/** Static, generic form cues keyed by muscle group - not personalized and
- *  not computed from any logged data, just a reference reminder. Falls back
- *  to a generic tempo/range-of-motion cue for anything not in the map. */
-private object ExerciseCoachingTips {
-    private val byMuscleGroup: Map<String, String> = mapOf(
-        "chest" to "Keep your shoulder blades retracted and pressed into the bench, and control the eccentric (lowering) portion of each rep to keep tension on the chest rather than the shoulders.",
-        "back" to "Drive the movement from your elbows rather than your hands, and pause briefly at full contraction to maximize lat and mid-back engagement.",
-        "shoulders" to "Keep a slight bend in the elbows and avoid shrugging - lead with your elbows rather than your hands to isolate the deltoid.",
-        "triceps" to "Keep your upper arm fixed and close to your body throughout the movement so the triceps, not the shoulder, does the work.",
-        "biceps" to "Avoid swinging - keep your elbows pinned at your sides and control the lowering phase to maximize time under tension.",
-        "legs" to "Keep your knees tracking in line with your toes and drive through your whole foot, not just your toes, to protect your knees.",
-        "quads" to "Keep your knees tracking in line with your toes and drive through your whole foot, not just your toes, to protect your knees.",
-        "hamstrings" to "Focus on a slow eccentric with a slight bend in the knees throughout to keep tension on the hamstrings rather than the lower back.",
-        "glutes" to "Squeeze at the top of each rep and avoid hyperextending your lower back - let the glutes, not the spine, finish the movement.",
-        "core" to "Keep your lower back neutral and exhale on the exertion to maintain intra-abdominal pressure.",
-        "calves" to "Use a full range of motion - a deep stretch at the bottom and a full squeeze at the top - rather than small, fast reps.",
-        "full body" to "Brace your core before initiating the movement and keep a neutral spine throughout to protect your lower back under load."
+/** Short form cues, written in plain words and keyed by muscle group. They are
+ *  general reminders, not tied to one exercise and not personal advice. */
+private object FormCues {
+    private val chest = listOf(
+        "Set your shoulder blades back and down against the bench before you start.",
+        "Keep your wrists stacked over your elbows as you press.",
+        "Lower with control to mid-chest, elbows about 45 degrees from your body.",
+        "Press to full lockout and keep your back on the bench throughout."
+    )
+    private val back = listOf(
+        "Start each rep by pulling your shoulder blades together.",
+        "Think of driving your elbows back, not yanking with your hands.",
+        "Keep your chest up and your lower back flat, no swinging.",
+        "Pause for a beat at the squeeze, then lower slowly."
+    )
+    private val shoulders = listOf(
+        "Stand or sit tall and brace your core before the first rep.",
+        "Keep a slight bend in your elbows and lead with them, not your hands.",
+        "Do not shrug the weight up; keep your neck long.",
+        "Lower slowly, stopping when the muscle stays under tension."
+    )
+    private val arms = listOf(
+        "Pin your upper arms in place so only the elbow moves.",
+        "Use a weight you can lift without swinging your body.",
+        "Squeeze hard at the top of each rep.",
+        "Take two to three seconds to lower the weight."
+    )
+    private val legs = listOf(
+        "Plant your whole foot and push through the middle of it.",
+        "Keep your knees in line with your toes, not caving inward.",
+        "Brace your core and keep your chest up and your back neutral.",
+        "Go as deep as you can control, then drive up smoothly."
+    )
+    private val hinge = listOf(
+        "Push your hips back first, with a soft bend in the knees.",
+        "Keep the weight close and your back flat the whole way.",
+        "Feel the stretch in the back of your legs on the way down.",
+        "Finish by squeezing your glutes, without leaning back."
+    )
+    private val core = listOf(
+        "Keep your lower back neutral and ribs pulled down.",
+        "Breathe out as you work, in as you reset.",
+        "Move slowly; do not use momentum to swing through.",
+        "Stop the set when your form starts to slip."
+    )
+    private val calves = listOf(
+        "Use the full range: a deep stretch at the bottom.",
+        "Rise as high as you can and hold the top for a second.",
+        "Keep your knees steady and move only at the ankle.",
+        "Lower slowly instead of dropping."
+    )
+    private val general = listOf(
+        "Brace your core before you start the first rep.",
+        "Keep a neutral spine and move at a steady, controlled pace.",
+        "Use the full range of motion you can control.",
+        "Stop a rep or two short of failure on your heaviest sets."
     )
 
-    private const val fallback =
-        "Focus on a controlled tempo and full range of motion, and stop a rep or two short of failure on your heaviest sets."
-
-    fun tipsFor(muscleGroup: String?): String {
-        val key = muscleGroup?.trim()?.lowercase() ?: return fallback
-        return byMuscleGroup[key] ?: fallback
+    fun cuesFor(muscleGroup: String?): List<String> = when (muscleGroup?.trim()?.lowercase()) {
+        "chest" -> chest
+        "back", "lats", "traps" -> back
+        "shoulders", "delts" -> shoulders
+        "biceps", "triceps", "forearms", "arms" -> arms
+        "legs", "quads", "quadriceps" -> legs
+        "hamstrings", "glutes" -> hinge
+        "core", "abs", "abdominals" -> core
+        "calves" -> calves
+        else -> general
     }
 }
 
-/** Form tips, folded away by default so they don't push the data down. */
+/** FORM & ACTIVATION: always open, part of the page. The body map shades the
+ *  muscles this exercise works (main = full colour, helping = faded), with
+ *  named chips under it and a few short form cues. */
 @Composable
-private fun BiomechanicsCard(muscleGroup: String?, modifier: Modifier = Modifier) {
-    var isOpen by remember { mutableStateOf(false) }
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(AppSurface)
-            .clickable { isOpen = !isOpen }
-            .padding(16.dp)
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+private fun FormAndActivation(
+    exerciseId: Int,
+    exerciseName: String,
+    muscleGroup: String?,
+    modifier: Modifier = Modifier
+) {
+    val known = AppDataCache.exercises?.firstOrNull { it.id == exerciseId }
+    val (primaryRegions, helpingRegions) = remember(exerciseId, known) {
+        val taggedMain = known?.primaryMuscles.orEmpty().mapNotNull { regionOf(it) }.toSet()
+        if (taggedMain.isNotEmpty()) {
+            taggedMain to (known?.secondaryMuscles.orEmpty().mapNotNull { regionOf(it) }.toSet() - taggedMain)
+        } else {
+            val (p, s) = suggestedMuscles(exerciseName, muscleGroup)
+            val main = p.mapNotNull { regionOf(it) }.toSet()
+            main to (s.mapNotNull { regionOf(it) }.toSet() - main)
+        }
+    }
+    val level: (BodyRegion) -> Float = { r ->
+        when (r) {
+            in primaryRegions -> 1f
+            in helpingRegions -> 0.4f
+            else -> 0f
+        }
+    }
+    val mainLabels = primaryRegions.map { regionLabel(it) }.distinct()
+    val helpingLabels = helpingRegions.map { regionLabel(it) }.distinct().filterNot { it in mainLabels }
+
+    Column(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 imageVector = Icons.Filled.FitnessCenter,
                 contentDescription = null,
@@ -899,35 +1002,119 @@ private fun BiomechanicsCard(muscleGroup: String?, modifier: Modifier = Modifier
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = "FORM & ACTIVATION",
-                style = MaterialTheme.typography.labelSmall,
-                color = AppTextMuted,
-                modifier = Modifier.weight(1f)
-            )
-            Icon(
-                imageVector = if (isOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                contentDescription = if (isOpen) "Hide form tips" else "Show form tips",
-                tint = AppTextMuted,
-                modifier = Modifier.size(20.dp)
-            )
+            SectionLabel("FORM & ACTIVATION")
         }
-        AnimatedVisibility(visible = isOpen) {
-            Column {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = ExerciseCoachingTips.tipsFor(muscleGroup),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = AppTextSecondary
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "General guidance only, not personalized to you - prioritize proper form and consult a professional for individual advice.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AppTextMuted
-                )
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (primaryRegions.isNotEmpty() || helpingRegions.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(AppSurface)
+                    .padding(vertical = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                BodyMapPair(level = level, figureWidth = 84.dp)
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            SectionLabel("WORKS")
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                mainLabels.forEach { MuscleChip(it, main = true) }
+                helpingLabels.forEach { MuscleChip(it, main = false) }
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+        }
+
+        SectionLabel("HOW TO DO IT")
+        Spacer(modifier = Modifier.height(8.dp))
+        val specific = ExerciseCues.forExercise(exerciseName)
+        (specific ?: FormCues.cuesFor(muscleGroup)).forEachIndexed { i, cue ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(
+                    modifier = Modifier.size(22.dp).clip(RoundedCornerShape(7.dp)).background(AppSurfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "${i + 1}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = AppAccent
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(text = cue, style = MaterialTheme.typography.bodyMedium, color = AppTextSecondary)
             }
         }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "General guidance, not personal advice.",
+            style = MaterialTheme.typography.labelSmall,
+            color = AppTextMuted
+        )
+    }
+}
+
+@Composable
+private fun MuscleChip(label: String, main: Boolean) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(AppSurface)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .background(if (main) AppAccent else AppAccent.copy(alpha = 0.4f), RoundedCornerShape(50))
+        )
+        Spacer(modifier = Modifier.width(7.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (main) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (main) AppTextPrimary else AppTextSecondary
+        )
+    }
+}
+
+/** Every logged session of this exercise, newest first (opened from the
+ *  chevron next to SESSION HISTORY). */
+@Composable
+private fun AllSessionsPage(exerciseName: String, history: ExerciseHistoryResponse) {
+    val newestFirst = remember(history) { history.history.reversed() }
+    val expanded = remember(exerciseName) { mutableStateMapOf<String, Boolean>() }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)
+    ) {
+        item {
+            Text(
+                text = exerciseName,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                color = AppTextPrimary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            SectionLabel("ALL SESSIONS · ${newestFirst.size}")
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+        items(newestFirst.size) { index ->
+            val point = newestFirst[index]
+            val key = "${point.date}|${point.totalVolumeKg}|${point.sets.size}"
+            val isOpen = expanded[key] ?: false
+            SessionHistoryCard(point = point, isOpen = isOpen, onToggle = { expanded[key] = !isOpen })
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+        item { Spacer(modifier = Modifier.height(24.dp)) }
     }
 }
 

@@ -102,6 +102,15 @@ interface WorkoutApi {
 
     @POST("feedback")
     suspend fun sendFeedback(@Body request: FeedbackRequest)
+
+    @GET("weight-entries")
+    suspend fun getWeightEntries(): List<com.example.workoutlog_androidstudio.WeightEntryResponse>
+
+    @POST("weight-entries")
+    suspend fun addWeightEntry(@Body request: com.example.workoutlog_androidstudio.WeightEntryRequest): com.example.workoutlog_androidstudio.WeightEntryResponse
+
+    @DELETE("weight-entries/{id}")
+    suspend fun deleteWeightEntry(@Path("id") id: Int)
 }
 
 object NetworkClient {

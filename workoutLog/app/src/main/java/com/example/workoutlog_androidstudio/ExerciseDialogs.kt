@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -33,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,6 +55,10 @@ import com.example.workoutlog_androidstudio.api.ExerciseResponse
  * the user's own exercises (most recently used first), then everything else.
  * While typing: [searchExercises] - any word order, common short forms
  * (db, bb, bicep/biceps), and the user's own exercises ranked first.
+ *
+ * Tapping a row ticks it instead of closing the sheet, so several exercises
+ * can be picked in one go; the ticked ones show as chips under the search
+ * box and "Add N exercises" hands them over in the order they were ticked.
  */
 @Composable
 fun AddExerciseDialog(
@@ -61,6 +68,8 @@ fun AddExerciseDialog(
     errorMessage: String?,
     onDismiss: () -> Unit,
     onSelect: (ExerciseResponse) -> Unit,
+    /** The ticked exercises, in tick order, when "Add N exercises" is tapped. */
+    onAddMany: (List<ExerciseResponse>) -> Unit = { picked -> picked.forEach(onSelect) },
     onRequestCustomExercise: (searchQuery: String) -> Unit,
     fromLastTitle: String? = null,
     fromLastExercises: List<ExerciseResponse> = emptyList(),
@@ -73,8 +82,20 @@ fun AddExerciseDialog(
     onSelectDay: (String) -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
-    // A fresh search each time the sheet opens.
-    LaunchedEffect(visible) { if (visible) query = "" }
+    // Ticked exercises, in the order they were ticked.
+    val picked = remember { mutableStateListOf<ExerciseResponse>() }
+    // A fresh search and nothing ticked each time the sheet opens.
+    LaunchedEffect(visible) {
+        if (visible) {
+            query = ""
+            picked.clear()
+        }
+    }
+    val pickedIds = picked.map { it.id }.toSet()
+    val togglePick: (ExerciseResponse) -> Unit = { exercise ->
+        val at = picked.indexOfFirst { it.id == exercise.id }
+        if (at >= 0) picked.removeAt(at) else picked.add(exercise)
+    }
 
     val searching = query.isNotBlank()
     val results = remember(query, exercises) { if (searching) searchExercises(query, exercises) else emptyList() }
@@ -86,7 +107,7 @@ fun AddExerciseDialog(
 
     AppBottomSheet(visible = visible, onDismissRequest = onDismiss) {
         Text(
-            text = "Add Exercise",
+            text = "Add exercises",
             style = MaterialTheme.typography.titleLarge,
             color = AppTextPrimary
         )
@@ -99,6 +120,17 @@ fun AddExerciseDialog(
             modifier = Modifier.fillMaxWidth(),
             colors = appTextFieldColors()
         )
+        if (picked.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                picked.forEach { exercise ->
+                    PickedChip(name = exercise.name, onRemove = { togglePick(exercise) })
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(12.dp))
         when {
             isLoading -> {
@@ -149,7 +181,7 @@ fun AddExerciseDialog(
                     }
                     if (searching) {
                         items(results, key = { "r${it.id}" }) { exercise ->
-                            ExercisePickRow(exercise = exercise, onClick = { onSelect(exercise) })
+                            ExercisePickRow(exercise = exercise, picked = exercise.id in pickedIds, onClick = { togglePick(exercise) })
                         }
                         item(key = "custom") {
                             Spacer(modifier = Modifier.height(8.dp))
@@ -179,13 +211,13 @@ fun AddExerciseDialog(
                                 }
                             }
                             items(fromLastExercises, key = { "l${it.id}" }) { exercise ->
-                                ExercisePickRow(exercise = exercise, onClick = { onSelect(exercise) })
+                                ExercisePickRow(exercise = exercise, picked = exercise.id in pickedIds, onClick = { togglePick(exercise) })
                             }
                         }
                         if (recent.isNotEmpty()) {
                             item(key = "recentHeader") { SheetSectionLabel("YOUR EXERCISES", Modifier.padding(top = 12.dp, bottom = 2.dp)) }
                             items(recent, key = { "m${it.id}" }) { exercise ->
-                                ExercisePickRow(exercise = exercise, onClick = { onSelect(exercise) })
+                                ExercisePickRow(exercise = exercise, picked = exercise.id in pickedIds, onClick = { togglePick(exercise) })
                             }
                         }
                         item(key = "allHeader") {
@@ -195,13 +227,29 @@ fun AddExerciseDialog(
                             )
                         }
                         items(rest, key = { "a${it.id}" }) { exercise ->
-                            ExercisePickRow(exercise = exercise, onClick = { onSelect(exercise) })
+                            ExercisePickRow(exercise = exercise, picked = exercise.id in pickedIds, onClick = { togglePick(exercise) })
                         }
                     }
                 }
             }
         }
         Spacer(modifier = Modifier.height(12.dp))
+        if (picked.isNotEmpty()) {
+            Button(
+                onClick = { onAddMany(picked.toList()) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = AppAccent, contentColor = AppOnAccent)
+            ) {
+                Text(
+                    text = if (picked.size == 1) "Add 1 exercise" else "Add ${picked.size} exercises",
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+        }
         TextButton(
             onClick = onDismiss,
             modifier = Modifier.fillMaxWidth()
@@ -212,14 +260,37 @@ fun AddExerciseDialog(
     }
 }
 
+/** A ticked exercise above the list; tapping it unticks it. */
+@Composable
+private fun PickedChip(name: String, onRemove: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(AppAccent)
+            .clickable(onClick = onRemove)
+            .padding(start = 12.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = name, style = MaterialTheme.typography.bodySmall, color = AppOnAccent)
+        Spacer(modifier = Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.Filled.Close,
+            contentDescription = "Remove $name",
+            tint = AppOnAccent,
+            modifier = Modifier.size(14.dp)
+        )
+    }
+}
+
 @Composable
 private fun SheetSectionLabel(text: String, modifier: Modifier = Modifier) {
     Text(text = text, style = MaterialTheme.typography.labelSmall, color = AppTextMuted, modifier = modifier)
 }
 
-/** One exercise in the sheet: name, muscle group, and how often it's been logged. */
+/** One exercise in the sheet: name, muscle group, how often it's been
+ *  logged, and a tick box showing whether it's picked. */
 @Composable
-private fun ExercisePickRow(exercise: ExerciseResponse, onClick: () -> Unit) {
+private fun ExercisePickRow(exercise: ExerciseResponse, picked: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -249,6 +320,26 @@ private fun ExercisePickRow(exercise: ExerciseResponse, onClick: () -> Unit) {
                 color = AppAccent,
                 style = MaterialTheme.typography.labelMedium
             )
+            Spacer(modifier = Modifier.width(12.dp))
+        }
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .then(
+                    if (picked) Modifier.background(AppAccent)
+                    else Modifier.border(1.5.dp, AppBorder, RoundedCornerShape(7.dp))
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (picked) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = "Picked",
+                    tint = AppOnAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }

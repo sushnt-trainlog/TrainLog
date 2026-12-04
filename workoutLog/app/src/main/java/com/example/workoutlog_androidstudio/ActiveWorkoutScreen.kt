@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -114,6 +115,7 @@ fun ActiveWorkoutScreen(
     var notesText by ActiveWorkoutState::notes
 
     var showAddExerciseDialog by remember { mutableStateOf(false) }
+    var showReorder by remember { mutableStateOf(false) }
     // Index of the exercise the user swiped to delete; non-null while the
     // confirmation popup is showing.
     var pendingDeleteIndex by remember { mutableStateOf<Int?>(null) }
@@ -310,6 +312,10 @@ fun ActiveWorkoutScreen(
             addExerciseToWorkout(selected)
             showAddExerciseDialog = false
         },
+        onAddMany = { picked ->
+            picked.forEach { addExerciseToWorkout(it) }
+            showAddExerciseDialog = false
+        },
         onRequestCustomExercise = { searchQuery ->
             customExercisePrefillName = searchQuery
             customExerciseError = null
@@ -333,6 +339,18 @@ fun ActiveWorkoutScreen(
             if (chosenDay != null && !namedByUser) renameWorkout(plannedWorkoutName(day))
         }
     )
+
+    if (showReorder) {
+        ReorderExercisesScreen(
+            exercises = exercises,
+            workoutName = workout.workoutName,
+            onDone = { reordered ->
+                exercises = reordered
+                showReorder = false
+            },
+            onCancel = { showReorder = false }
+        )
+    }
 
     if (showRename) {
         RenameWorkoutSheet(
@@ -534,6 +552,25 @@ fun ActiveWorkoutScreen(
             }
             item {
                 AddExerciseButton(onClick = { showAddExerciseDialog = true })
+            }
+            if (exercises.size >= 2) {
+                item {
+                    TextButton(
+                        onClick = { showReorder = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SwapVert,
+                            contentDescription = null,
+                            tint = AppTextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(text = "Reorder exercises", color = AppTextSecondary)
+                    }
+                }
             }
         }
 

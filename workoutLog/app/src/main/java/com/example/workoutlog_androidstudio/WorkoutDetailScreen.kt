@@ -352,6 +352,10 @@ fun WorkoutDetailScreen(
             editableExercises = editableExercises + selected.toNewEditableExercise()
             showAddExerciseDialog = false
         },
+        onAddMany = { picked ->
+            editableExercises = editableExercises + picked.map { it.toNewEditableExercise() }
+            showAddExerciseDialog = false
+        },
         onRequestCustomExercise = { searchQuery ->
             customExercisePrefillName = searchQuery
             customExerciseError = null

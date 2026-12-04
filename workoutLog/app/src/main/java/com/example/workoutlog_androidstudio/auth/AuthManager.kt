@@ -146,6 +146,18 @@ object AuthManager {
         user.reauthenticate(EmailAuthProvider.getCredential(email, password)).await()
     }
 
+    // ---- changing the email (email-and-password accounts) ----
+
+    /** Emails a link to [newEmail]; the account's email only changes once
+     *  that link is opened, so a typo can't lock anyone out. Firebase wants a
+     *  fresh sign-in first (reauthenticateWithPassword). After the change,
+     *  Firebase signs the account out everywhere, and the person signs in
+     *  again with the new address. */
+    suspend fun sendEmailChangeLink(newEmail: String) {
+        val user = firebaseAuth.currentUser ?: error("Not signed in")
+        user.verifyBeforeUpdateEmail(newEmail.trim()).await()
+    }
+
     suspend fun deleteFirebaseAccount() {
         firebaseAuth.currentUser?.delete()?.await()
     }
