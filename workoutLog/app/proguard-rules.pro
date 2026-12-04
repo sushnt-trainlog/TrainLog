@@ -44,3 +44,16 @@
 # services provider by reflection.
 -if class androidx.credentials.CredentialManager
 -keep class androidx.credentials.playservices.** { *; }
+
+# AGP 9's R8 no longer keeps default constructors on its own. Room (pulled
+# in by WorkManager, the offline outbox) creates WorkDatabase_Impl with a
+# reflective no-arg constructor, and Room's own rule before 2.7 doesn't
+# keep it - the release app crashed on launch with
+# NoSuchMethodException: androidx.work.impl.WorkDatabase_Impl.<init>.
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+# Same reflective creation: App Startup initializers (WorkManager's) and
+# workers (OutboxSyncWorker - WorkManager builds it from its class name).
+-keep class * extends androidx.startup.Initializer { <init>(); }
+-keep class * extends androidx.work.ListenableWorker {
+    <init>(android.content.Context, androidx.work.WorkerParameters);
+}
