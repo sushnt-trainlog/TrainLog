@@ -829,38 +829,12 @@ fun creditByRegion(exercises: List<ExerciseSetCount>): Map<BodyRegion, Double> {
     return out
 }
 
-/**
- * Days since each shape was last trained properly (0 = today, 1 =
- * yesterday), over the last 2 days. Any muscle the workout map shades counts, so the two
- * maps always agree. Uses each exercise's own muscles, so a
- * day of incline presses leaves the upper chest recovering, not the whole
- * chest. Workouts from an older server (no per-exercise data) fall back
- * to their muscle groups.
- */
-fun recentlyTrainedRegions(workouts: List<WorkoutSummary>, today: java.time.LocalDate = java.time.LocalDate.now()): Map<BodyRegion, Long> {
-    val out = HashMap<BodyRegion, Long>()
-    fun mark(region: BodyRegion, days: Long) { out[region] = minOf(out[region] ?: days, days) }
-    workouts.forEach { w ->
-        val date = runCatching { java.time.LocalDate.parse(w.date) }.getOrNull() ?: return@forEach
-        val days = java.time.temporal.ChronoUnit.DAYS.between(date, today)
-        if (days < 0 || days >= 2) return@forEach
-        if (w.exerciseSets.isNotEmpty()) {
-            creditByRegion(w.exerciseSets).forEach { (region, sets) -> if (sets > 0.0) mark(region, days) }
-        } else {
-            val total = w.muscleSets.values.sum().toDouble()
-            w.muscleSets.forEach { (muscle, sets) ->
-                if (total > 0 && sets / total >= 0.25) regionsOfMuscle(muscle).forEach { mark(it, days) }
-            }
-        }
-    }
-    return out
-}
-
-/** Recovery shading from the workouts themselves (see [recentlyTrainedRegions]):
- *  trained today = full orange, yesterday = faded, otherwise grey. */
-fun recoveryShadingFor(workouts: List<WorkoutSummary>, today: java.time.LocalDate = java.time.LocalDate.now()): (BodyRegion) -> Float {
-    val byRegion = recentlyTrainedRegions(workouts, today)
-    return { r -> when (byRegion[r]) { 0L -> 1f; 1L -> RECOVERY_YESTERDAY_LEVEL; else -> 0f } }
+/** Recovery shading: how much fatigue each shape still carries right now
+ *  (see Recovery.kt) - right after a workout it looks like that workout's
+ *  map, then fades hour by hour; grey once Ready. */
+fun recoveryShadingFor(workouts: List<WorkoutSummary>, now: java.time.LocalDateTime = java.time.LocalDateTime.now()): (BodyRegion) -> Float {
+    val snapshot = recoverySnapshot(workouts, now)
+    return { r -> snapshot.levelOf(r) }
 }
 
 /** The muscle's name for people: "Upper chest", "Triceps (long head)"... */
@@ -909,18 +883,8 @@ fun workoutShading(byRegion: Map<BodyRegion, Double>): (BodyRegion) -> Float {
     return { r -> byRegion[r]?.takeIf { it > 0.0 }?.let { (0.25 + 0.75 * it / max).toFloat() } ?: 0f }
 }
 
-/** Recovery view: trained hard today = full orange, yesterday = faded,
- *  2+ days ago = grey (ready) - the same 48-hour rule as Up next.
- *  [daysSince] comes from [recentlyTrainedMuscles]. */
-fun recoveryShading(daysSince: Map<String, Long>): (BodyRegion) -> Float {
-    val byRegion = HashMap<BodyRegion, Long>()
-    daysSince.forEach { (muscle, days) ->
-        regionsOfMuscle(muscle).forEach { region -> byRegion[region] = minOf(byRegion[region] ?: days, days) }
-    }
-    return { r -> when (byRegion[r]) { 0L -> 1f; 1L -> RECOVERY_YESTERDAY_LEVEL; else -> 0f } }
-}
-
-const val RECOVERY_YESTERDAY_LEVEL = 0.5f
+/** Middle step of the Recovery legend. */
+const val RECOVERY_MID_LEVEL = 0.5f
 
 /** "Chest 9" - a muscle tag with its set count in the accent colour. */
 @Composable

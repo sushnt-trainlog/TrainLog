@@ -497,7 +497,7 @@ class GymReminderReceiver : BroadcastReceiver() {
         val time = formatGymTime(context, plan.hour, plan.minute)
         val title = if (upNext == null) "Gym time at $time" else "${upNext.display} at $time"
         val body = when {
-            upNext?.recovering == true -> "You've trained everything in the last couple of days - a rest day is fine too."
+            upNext?.recovering == true -> "Nothing's recovered enough yet - a rest day is fine too."
             plan.leadMinutes == 0 -> "Time to head to the gym."
             plan.leadMinutes == 60 -> "1 hour to go. Tap to start your workout."
             else -> "${plan.leadMinutes} minutes to go. Tap to start your workout."

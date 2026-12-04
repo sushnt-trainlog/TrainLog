@@ -179,7 +179,7 @@ fun TrainingPlanScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Tap a day to switch it between Train and Rest. Up next is worked out from the muscles you trained: the most-rested day that's had 2+ days to recover.",
+                    text = "Tap a day to switch it between Train and Rest. Up next is worked out from the muscles you trained: the most-rested day whose muscles have mostly recovered.",
                     style = MaterialTheme.typography.labelSmall,
                     color = AppTextMuted
                 )
@@ -763,7 +763,7 @@ private fun UpNextWhyCard(explanation: UpNextExplanation, expanded: Boolean, onT
                 color = AppTextPrimary
             )
             Text(
-                text = "The most-rested day whose muscles have had 2+ days to recover.",
+                text = "The most-rested day whose muscles are at least ${RecoveryTuning.ALMOST_PERCENT}% recovered.",
                 style = MaterialTheme.typography.labelSmall,
                 color = AppTextMuted
             )
@@ -781,7 +781,11 @@ private fun UpNextWhyCard(explanation: UpNextExplanation, expanded: Boolean, onT
                     )
                     Text(
                         text = (last?.let { "trained ${it.format(SHORT_DATE)}" } ?: "not trained yet") +
-                            if (status.recovered) " · ready" else " · recovering",
+                            when (recoveryState(status.recoveryPercent)) {
+                                RecoveryState.READY -> " · ready"
+                                RecoveryState.ALMOST -> " · ${status.recoveryPercent}% · optimal in ${optimalInShort(status.hoursUntilReady)}"
+                                RecoveryState.RECOVERING -> " · recovering · optimal in ${optimalInShort(status.hoursUntilReady)}"
+                            },
                         style = MaterialTheme.typography.labelMedium,
                         color = if (status.recovered) AppTextSecondary else AppTextMuted
                     )

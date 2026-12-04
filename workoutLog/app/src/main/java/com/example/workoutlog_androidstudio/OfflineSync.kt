@@ -198,7 +198,10 @@ fun PendingWorkout.toSummary(): WorkoutSummary {
             // The muscles come from the exercise list (not stored in the queue).
             val known = AppDataCache.exercises?.firstOrNull { it.id == e.exerciseId }
             ExerciseSetCount(e.name, e.muscleGroup, e.sets, known?.primaryMuscles.orEmpty(), known?.secondaryMuscles.orEmpty())
-        }
+        },
+        endedAt = java.time.LocalDateTime.ofInstant(
+            java.time.Instant.ofEpochMilli(endedAtMillis), java.time.ZoneId.systemDefault()
+        ).toString()
     )
 }
 

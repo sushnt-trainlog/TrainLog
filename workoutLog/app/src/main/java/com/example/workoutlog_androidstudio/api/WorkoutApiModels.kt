@@ -62,7 +62,8 @@ data class WorkoutSummaryResponse(
     val volumeLabel: String,
     val tags: List<String>,
     val muscleSets: Map<String, Int> = emptyMap(),
-    val exerciseSets: List<ExerciseSetCountResponse> = emptyList()
+    val exerciseSets: List<ExerciseSetCountResponse> = emptyList(),
+    val endedAt: String? = null
 )
 
 @Serializable

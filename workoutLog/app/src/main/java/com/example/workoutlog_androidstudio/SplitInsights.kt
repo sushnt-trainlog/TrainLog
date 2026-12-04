@@ -1,7 +1,7 @@
 package com.example.workoutlog_androidstudio
 
 import java.time.LocalDate
-import java.time.temporal.ChronoUnit
+import java.time.LocalDateTime
 import java.time.temporal.IsoFields
 
 /*
@@ -39,10 +39,6 @@ private val MUSCLES_BY_WORD: Map<String, Set<String>> = mapOf(
     "quads" to setOf("QUADRICEPS"), "hamstrings" to setOf("HAMSTRINGS"), "hams" to setOf("HAMSTRINGS"),
     "glutes" to setOf("GLUTES"), "calves" to setOf("CALVES"), "traps" to setOf("TRAPS")
 )
-
-/** A muscle needs this many days before it's trained hard again (2 = the
- *  common ~48 h guideline: trained Monday -> ready Wednesday). */
-private const val RECOVERY_DAYS = 2L
 
 /** A muscle only counts as "trained" in a workout if it got at least this
  *  share of the sets - a few face pulls on pull day don't make the next
@@ -136,8 +132,9 @@ private fun classifyHistory(history: List<WorkoutSummary>, days: List<String>): 
  * What to train next.
  * [display] is what the user sees ("Pull day"), [startLabel] is what
  * starting it uses to find a template ("Pull"), [basedOn] says why, and
- * [recovering] is true when every option was trained too recently - the
- * suggestion is the most-rested one, but a rest day is the better call.
+ * [recovering] is true when no option is recovered enough yet (see
+ * Recovery.kt) - the suggestion is the most-rested one, but a rest day is
+ * the better call.
  */
 data class UpNext(
     val display: String,
@@ -149,9 +146,9 @@ data class UpNext(
 /**
  * Works out the next workout from what was actually done, not the weekday.
  *
- * With a split: every split day whose muscles are recovered (none of them
- * trained hard in the last [RECOVERY_DAYS] days) is a candidate, and the
- * one done longest ago wins. Ties - e.g. two days never done yet - go to
+ * With a split: every split day whose muscles are all at least Almost
+ * recovered ([RecoveryTuning.ALMOST_PERCENT], from the fatigue model in
+ * Recovery.kt) is a candidate, and the one done longest ago wins. Ties - e.g. two days never done yet - go to
  * whichever comes first after the last workout in the user's order. So
  * Legs, Pull, Push -> Legs (not Push again, and not back to the top of
  * "Push / Pull / Legs").
@@ -162,12 +159,13 @@ data class UpNext(
 fun computeUpNext(
     workouts: List<WorkoutSummary>,
     plan: TrainingPlan?,
-    today: LocalDate = LocalDate.now()
+    today: LocalDate = LocalDate.now(),
+    now: LocalDateTime = LocalDateTime.now()
 ): UpNext? {
     val days = plan?.orderedDays().orEmpty().distinct()
     if (days.isEmpty()) return upNextFromNames(chronological(workouts))
     if (days.size == 1) return UpNext(plannedWorkoutName(days[0]), days[0], "your split")
-    return explainUpNext(workouts, plan, today)?.upNext
+    return explainUpNext(workouts, plan, today, now)?.upNext
 }
 
 /** One past workout, as Up next read it - shown on the Training plan screen. */
@@ -189,7 +187,12 @@ data class DayStatus(
     val lastDone: LocalDate?,
     /** Last time any of its muscles was trained hard (maybe in another workout). */
     val musclesLastTrained: LocalDate?,
-    val recovered: Boolean
+    /** Its muscles are at least Almost recovered - Up next can pick it. */
+    val recovered: Boolean,
+    /** Its most tired muscle's recovery at the session, 0-100. */
+    val recoveryPercent: Int = 100,
+    /** Hours from the session until all its muscles are Ready. */
+    val hoursUntilReady: Double = 0.0
 )
 
 /** Everything behind an Up next pick, so the user can see why. */
@@ -209,14 +212,18 @@ data class UpNextExplanation(
 fun explainUpNext(
     workouts: List<WorkoutSummary>,
     plan: TrainingPlan?,
-    today: LocalDate = LocalDate.now()
+    today: LocalDate = LocalDate.now(),
+    now: LocalDateTime = LocalDateTime.now()
 ): UpNextExplanation? {
     val history = chronological(workouts)
     val days = plan?.orderedDays().orEmpty().distinct()
     if (days.size < 2) return null
 
     // Already trained today -> plan for the next session (tomorrow).
-    val sessionDate = if (history.any { it.localDate() == today }) today.plusDays(1) else today
+    val trainedToday = history.any { it.localDate() == today }
+    val sessionDate = if (trainedToday) today.plusDays(1) else today
+    // Recovery at the session: now, or this time tomorrow.
+    val recovery = recoverySnapshot(workouts, if (trainedToday) now.plusDays(1) else now)
 
     val classified = classifyHistory(history, days)
     val lastDone = HashMap<String, LocalDate>()
@@ -240,10 +247,8 @@ fun explainUpNext(
     // "its muscles last trained hard". So a push workout that didn't match
     // Push (odd mix of exercises) still counts as push work.
     fun lastWorked(day: String): LocalDate? = listOfNotNull(lastDone[day], musclesLast(day)).maxOrNull()
-    fun isRecovered(day: String): Boolean {
-        val recent = lastWorked(day) ?: return true
-        return ChronoUnit.DAYS.between(recent, sessionDate) >= RECOVERY_DAYS
-    }
+    fun percent(day: String): Int = recovery.percentOfMuscles(dayMuscles[day].orEmpty())
+    fun isRecovered(day: String): Boolean = percent(day) >= RecoveryTuning.ALMOST_PERCENT
 
     // Position in the order after the most recent matched workout - breaks ties.
     val lastDay = classified.lastOrNull { it.second != null }?.second
@@ -255,7 +260,7 @@ fun explainUpNext(
     val pick = ready.minWithOrNull(byRest) ?: days.minWithOrNull(byRest) ?: days.first()
 
     val basedOn = when {
-        ready.isEmpty() -> "everything was trained in the last couple of days"
+        ready.isEmpty() -> "nothing's recovered enough yet"
         lastWorked(pick) == null -> "not done yet"
         else -> "last trained ${lastWorked(pick)}"
     }
@@ -268,7 +273,13 @@ fun explainUpNext(
     return UpNextExplanation(
         upNext = upNext,
         sessionDate = sessionDate,
-        days = days.map { DayStatus(it, lastDone[it], musclesLast(it), isRecovered(it)) },
+        days = days.map {
+            DayStatus(
+                it, lastDone[it], musclesLast(it), isRecovered(it),
+                recoveryPercent = percent(it),
+                hoursUntilReady = recovery.hoursUntilMusclesReady(dayMuscles[it].orEmpty())
+            )
+        },
         workouts = classified.asReversed().map { (w, day) ->
             ReadWorkout(
                 date = w.localDate(),
@@ -573,31 +584,6 @@ fun findPreviousWorkoutForMuscles(
     val day = classify(current, days, dayMuscles) ?: return null
     val previous = classifyHistory(history, days).lastOrNull { it.second == day }?.first ?: return null
     return day to previous
-}
-
-/**
- * Muscles trained hard in the last [RECOVERY_DAYS] days -> days since
- * (0 = today, 1 = yesterday). Same "hard" rule as Up next (at least
- * [TRAINED_SHARE] of a workout's sets), so the Recovery body map agrees
- * with it. ABDOMINALS is kept here (it has a shape on the map) but, like
- * Up next, doesn't count towards a workout's total.
- */
-fun recentlyTrainedMuscles(workouts: List<WorkoutSummary>, today: LocalDate = LocalDate.now()): Map<String, Long> {
-    val result = HashMap<String, Long>()
-    workouts.forEach { w ->
-        val date = w.localDate() ?: return@forEach
-        val days = ChronoUnit.DAYS.between(date, today)
-        if (days < 0 || days >= RECOVERY_DAYS) return@forEach
-        val total = w.muscleWork().values.sum().toDouble()
-        if (total <= 0) return@forEach
-        val all = w.muscleSets.ifEmpty { w.tags.associateWith { 1 } }
-            .mapKeys { it.key.trim().uppercase() }
-            .filterValues { it > 0 }
-        all.forEach { (muscle, sets) ->
-            if (sets / total >= TRAINED_SHARE) result[muscle] = minOf(result[muscle] ?: days, days)
-        }
-    }
-    return result
 }
 
 /** The muscles a split day trains (from its name, or learned from past

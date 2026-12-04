@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -212,10 +213,10 @@ fun ProgressScreen(
                 }
             }
     }
-    // Recovery body map: what's still recovering from the last two days,
-    // and why Up next picked what it did.
-    val recent = remember(summaries) { recentlyTrainedMuscles(summaries.orEmpty()) }
-    val recoveryLevel = remember(summaries) { recoveryShadingFor(summaries.orEmpty()) }
+    // Recovery body map: how much fatigue each muscle still carries (see
+    // Recovery.kt), and why Up next picked what it did.
+    val recovery = remember(summaries) { recoverySnapshot(summaries.orEmpty()) }
+    val recoveryLevel: (BodyRegion) -> Float = remember(recovery) { { r -> recovery.levelOf(r) } }
     val upNext = remember(summaries, TrainingPlanStore.plan) {
         if ((TrainingPlanStore.plan?.orderedDays().orEmpty().distinct().size) >= 2)
             computeUpNext(summaries.orEmpty(), TrainingPlanStore.plan) else null
@@ -332,9 +333,9 @@ fun ProgressScreen(
                     }
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                BodyMapLegend(start = "Ready", end = "Recovering", levels = listOf(0f, RECOVERY_YESTERDAY_LEVEL, 1f))
+                BodyMapLegend(start = "Ready", end = "Recovering", levels = listOf(0f, RECOVERY_MID_LEVEL, 1f))
                 Spacer(modifier = Modifier.height(12.dp))
-                RecoveryLine(recent = recent, upNext = upNext)
+                RecoveryLine(recovery = recovery, upNext = upNext, region = region, group = group)
             }
         }
 
@@ -414,27 +415,50 @@ fun ProgressScreen(
  *  each one "still recovering". Abs left out - they're in everything. */
 private val RECOVERY_GROUPS: List<Pair<String, Set<String>>> = PROGRESS_GROUPS.filter { it.first != "Abs" }
 
-/** "Ready: Chest, Shoulders, Arms" and, with a split, why Up next picked
- *  its day - so the figure and Up next tell the same story. */
+/** Under the map. A tapped muscle: "Upper chest · 62% recovered" and
+ *  "Optimal to train in ~9h". A tapped group: the same for the group.
+ *  Otherwise: "Ready: Chest, Arms", what's still recovering and when it'll
+ *  be optimal, and, with a split, why Up next picked its day. */
 @Composable
-private fun RecoveryLine(recent: Map<String, Long>, upNext: UpNext?) {
-    val ready = RECOVERY_GROUPS.filter { (_, muscles) -> muscles.none { it in recent } }.map { it.first }
-    val first = when {
-        ready.size == RECOVERY_GROUPS.size -> "Everything's rested."
-        ready.isEmpty() -> "Everything's still recovering."
-        else -> "Ready: ${ready.joinToString(", ")}"
-    }
-    val second = when {
-        upNext == null -> null
-        upNext.recovering -> "A rest day is the better call."
-        ready.isEmpty() -> null
-        else -> "That's why Up next is ${upNext.display}."
+private fun RecoveryLine(recovery: RecoverySnapshot, upNext: UpNext?, region: BodyRegion?, group: String?) {
+    val selectedMuscles = group?.let { g -> PROGRESS_GROUPS.firstOrNull { it.first == g }?.second }
+    val lines: Pair<String, String?> = when {
+        region != null -> {
+            val pct = recovery.percentOf(region)
+            "${regionLabel(region)} · $pct% recovered" to optimalToTrainPhrase(recovery.hoursUntilReady(region))
+        }
+        group != null && selectedMuscles != null -> {
+            val pct = recovery.percentOfMuscles(selectedMuscles)
+            "$group · $pct% recovered" to optimalToTrainPhrase(recovery.hoursUntilMusclesReady(selectedMuscles))
+        }
+        else -> {
+            val byState = RECOVERY_GROUPS.groupBy { (_, muscles) -> recoveryState(recovery.percentOfMuscles(muscles)) }
+            val ready = byState[RecoveryState.READY].orEmpty().map { it.first }
+            val waiting = (byState[RecoveryState.ALMOST].orEmpty() + byState[RecoveryState.RECOVERING].orEmpty())
+                .map { (name, muscles) -> name to recovery.hoursUntilMusclesReady(muscles) }
+                .sortedBy { it.second }
+            val first = when {
+                ready.size == RECOVERY_GROUPS.size -> "Everything's rested."
+                ready.isEmpty() -> "Everything's still recovering."
+                else -> "Ready: ${ready.joinToString(", ")}"
+            }
+            val upNextWhy = when {
+                upNext == null -> null
+                upNext.recovering -> "A rest day is the better call."
+                ready.isEmpty() -> null
+                else -> "That's why Up next is ${upNext.display}."
+            }
+            val waitingText = waiting.takeIf { it.isNotEmpty() }
+                ?.joinToString(" · ") { (name, hours) -> "$name ${optimalInShort(hours)}" }
+                ?.let { "Optimal to train in: $it" }
+            first to listOfNotNull(waitingText, upNextWhy).joinToString("\n").ifEmpty { null }
+        }
     }
     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(text = first, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = AppTextPrimary)
-        second?.let {
+        Text(text = lines.first, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = AppTextPrimary)
+        lines.second?.let {
             Spacer(modifier = Modifier.height(2.dp))
-            Text(text = it, style = MaterialTheme.typography.bodySmall, color = AppTextSecondary)
+            Text(text = it, style = MaterialTheme.typography.bodySmall, color = AppTextSecondary, textAlign = TextAlign.Center)
         }
     }
 }

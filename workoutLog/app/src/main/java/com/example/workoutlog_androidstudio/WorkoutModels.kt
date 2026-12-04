@@ -18,7 +18,10 @@ data class WorkoutSummary(
     val muscleSets: Map<String, Int> = emptyMap(),
     /** Sets per exercise (cardio excluded) - which parts of each muscle it
      *  worked decides whether the workout was complete. Empty from an older server. */
-    val exerciseSets: List<ExerciseSetCount> = emptyList()
+    val exerciseSets: List<ExerciseSetCount> = emptyList(),
+    /** When it ended, local ISO date-time ("2026-12-04T18:42:10") - recovery
+     *  fades from here. null from an older server (then assumed, see Recovery.kt). */
+    val endedAt: String? = null
 )
 
 /** One exercise's sets inside a finished workout, with the body-map muscles
@@ -29,7 +32,10 @@ data class ExerciseSetCount(
     val muscleGroup: String?,
     val sets: Int,
     val primaryMuscles: List<String> = emptyList(),
-    val secondaryMuscles: List<String> = emptyList()
+    val secondaryMuscles: List<String> = emptyList(),
+    /** Average RPE of its working sets, once RPE is logged - scales recovery
+     *  fatigue (see effortMultiplier). null = not logged. */
+    val averageRpe: Double? = null
 )
 
 /** A typed weight as a number: "62.5" and "62,5" (comma keyboards) both

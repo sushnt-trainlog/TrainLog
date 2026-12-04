@@ -133,7 +133,8 @@ object AppDataCache {
         muscleSets = response.muscleSets,
         exerciseSets = response.exerciseSets.map {
             ExerciseSetCount(it.name, it.muscleGroup, it.sets, it.primaryMuscles, it.secondaryMuscles)
-        }
+        },
+        endedAt = response.endedAt
     )
 
     /** Server list + this account's workouts still waiting to upload. */

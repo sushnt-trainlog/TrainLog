@@ -232,16 +232,16 @@ private fun upNextInfo(data: WidgetData, today: LocalDate = LocalDate.now()): Up
     val label = upNext.startLabel
     if (upNext.recovering) {
         // Rest day: show what's still recovering instead.
-        val recent = recentlyTrainedMuscles(data.workouts, today)
-        val regions = recent.keys.flatMap { regionsOfMuscle(it) }.toSet()
+        val recovery = recoverySnapshot(data.workouts)
+        val hours = recovery.hoursUntilMusclesReady(musclesForSplitDay(label, data.workouts))
         return UpNextInfo(
             title = "Rest",
             label = label,
-            detail = "Everything was trained in the last 2 days. ${upNext.display} is next.",
+            detail = "Nothing's recovered enough yet. ${upNext.display}: ${optimalToTrainPhrase(hours).replaceFirstChar { it.lowercase() }}.",
             rested = null,
             resting = true,
-            view = bestViewFor(regions),
-            level = recoveryShadingFor(data.workouts, today)
+            view = bestViewFor(recovery.notReady),
+            level = { r -> recovery.levelOf(r) }
         )
     }
     val muscles = musclesForSplitDay(label, data.workouts)
