@@ -74,6 +74,7 @@ import com.example.workoutlog_androidstudio.api.SetEntryResponse
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** The exercise analytics screen, opened by tapping an exercise card on a
@@ -178,12 +179,12 @@ fun ExerciseHistoryScreen(
 
 /** How far back the chart/session list looks. */
 private enum class HistoryTimeRange(val label: String) {
-    ONE_WEEK("1W"),
-    ONE_MONTH("1M"),
+    ONE_WEEK("W"),
+    ONE_MONTH("M"),
     THREE_MONTHS("3M"),
     SIX_MONTHS("6M"),
-    ONE_YEAR("1Y"),
-    ALL("ALL")
+    ONE_YEAR("Y"),
+    ALL("All")
 }
 
 /** Which per-workout number the bar chart plots. Everything here comes
@@ -367,115 +368,19 @@ private fun ExerciseHistoryContent(
             } else {
                 HistoryMetric.values().toList()
             }
-            val values = filtered.map { metricValue(it.first, selectedMetric, history.isBodyweight) }
-            // The window the range picker covers, e.g. "7/7 – 6/10 · 2 sessions" -
-            // updates on every range tap so the change is always visible.
-            val windowStart = cutoff ?: points.firstOrNull()?.date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-            val windowLabel = buildString {
-                if (windowStart != null) append("${formatDayMonth(windowStart)} – ${formatDayMonth(today)} · ")
-                append("${filtered.size} ${if (filtered.size == 1) "session" else "sessions"}")
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(AppSurface, RoundedCornerShape(18.dp))
-                    .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)
-            ) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    metrics.forEach { metric ->
-                        ChartChip(
-                            text = metric.label,
-                            selected = metric == selectedMetric,
-                            onClick = { selectedMetric = metric }
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                // Headline: the latest session's number and the change over
-                // the range, e.g. "20 kg × 5 · 17/10      ▲ 10 kg in 3M".
-                filtered.lastOrNull()?.first?.let { latest ->
-                    val unit = if (selectedMetric == HistoryMetric.HEAVIEST_SET && history.isBodyweight) "reps" else Units.weightLabel
-                    val detail = when (selectedMetric) {
-                        HistoryMetric.HEAVIEST_SET ->
-                            if (history.isBodyweight) "reps" else topSetOf(latest.sets)?.let { "${Units.weightLabel} × ${it.reps}" } ?: Units.weightLabel
-                        HistoryMetric.EST_1RM -> "${Units.weightLabel} est."
-                        HistoryMetric.TOTAL_VOLUME -> Units.weightLabel
-                    }
-                    val delta = if (values.size >= 2) values.last() - values.first() else 0f
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        Text(
-                            text = oneDecimal(values.last().toDouble()),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = AppTextPrimary
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "$detail · ${formatBarDate(latest.date)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = AppTextSecondary,
-                            modifier = Modifier.padding(bottom = 3.dp)
-                        )
-                        Spacer(modifier = Modifier.weight(1f))
-                        if (kotlin.math.abs(delta) >= 0.05f) {
-                            val over = if (selectedRange == HistoryTimeRange.ALL) "overall" else "in ${selectedRange.label}"
-                            Text(
-                                text = "${if (delta > 0f) "▲" else "▼"} ${oneDecimal(kotlin.math.abs(delta).toDouble())} $unit $over",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (delta > 0f) AppSuccess else AppDanger,
-                                modifier = Modifier.padding(bottom = 3.dp)
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
-                }
-                AnimatedContent(
-                    targetState = windowLabel,
-                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
-                    label = "rangeLabel"
-                ) { label ->
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AppTextMuted,
-                        modifier = Modifier.padding(start = 4.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-                // Cross-fades the whole chart when the range or metric changes.
-                AnimatedContent(
-                    targetState = selectedRange to selectedMetric,
-                    transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(150)) },
-                    label = "chart"
-                ) { (_, metric) ->
-                    if (metric == HistoryMetric.TOTAL_VOLUME) {
-                        // Volume jumps around session to session - bars read
-                        // better than a zig-zag line.
-                        SessionBarChart(
-                            sessions = filtered,
-                            valueFor = { metricValue(it, metric, history.isBodyweight) },
-                            axisBaseStep = metricAxisBaseStep(metric, history.isBodyweight),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    } else {
-                        SessionLineChart(
-                            sessions = filtered,
-                            valueFor = { metricValue(it, metric, history.isBodyweight) },
-                            axisBaseStep = metricAxisBaseStep(metric, history.isBodyweight),
-                            tooltipFor = { point -> lineTooltip(point, metric, history.isBodyweight) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                RangeChips(selected = selectedRange, onSelect = { selectedRange = it })
-            }
+            ExerciseChartCard(
+                history = history,
+                filtered = filtered,
+                metrics = metrics,
+                selectedMetric = selectedMetric,
+                onMetric = { selectedMetric = it },
+                selectedRange = selectedRange,
+                onRange = { selectedRange = it },
+                windowStart = cutoff
+                    ?: points.firstOrNull()?.date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                    ?: today,
+                today = today
+            )
 
             Spacer(modifier = Modifier.height(28.dp))
             Row(
@@ -610,171 +515,12 @@ private fun ChartChip(text: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-@Composable
-private fun RangeChips(selected: HistoryTimeRange, onSelect: (HistoryTimeRange) -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        HistoryTimeRange.values().forEach { range ->
-            val isSelected = range == selected
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) AppSurfaceVariant else Color.Transparent)
-                    .clickable { onSelect(range) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = range.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                    color = if (isSelected) AppTextPrimary else AppTextMuted
-                )
-            }
-        }
-    }
-}
-
-private val BAR_AREA_HEIGHT = 140.dp
-private val BAR_SLOT_MIN_WIDTH = 44.dp
-private val Y_AXIS_WIDTH = 34.dp
-private val BarGrey = Color(0xFF2E2E33)
-private val GridLine = Color(0xFF2A2A2E)
-
-/** Gridline spacing for each metric: 2.5 kg for weights, 1 rep for
- *  bodyweight reps, 25 kg for volume. Multiplied up (x2, x4, x10...) when the
- *  data would need more than 5 gaps, so a 100 kg lift doesn't get 40 lines. */
-private fun metricAxisBaseStep(metric: HistoryMetric, isBodyweight: Boolean): Float = when (metric) {
-    HistoryMetric.HEAVIEST_SET -> if (isBodyweight) 1f else 2.5f
-    HistoryMetric.EST_1RM -> 2.5f
-    HistoryMetric.TOTAL_VOLUME -> 25f
-}
-
-private fun axisStepFor(maxValue: Float, baseStep: Float): Float {
-    val multipliers = listOf(1f, 2f, 4f, 10f, 20f, 40f, 100f, 200f, 400f, 1000f)
-    return multipliers.map { baseStep * it }.firstOrNull { maxValue / it <= 5f } ?: (baseStep * 1000f)
-}
-
-private fun formatAxisValue(value: Float): String = formatDecimal((value * 10).roundToInt() / 10.0)
-
-/** One bar per session, oldest on the left, drawn over horizontal gridlines
- *  with their values on a left axis. Sessions that set a new best for the
- *  selected metric are orange, the rest grey. Bars share the width when they
- *  fit; past that the bars scroll sideways (the grid stays put) and open
- *  scrolled to the newest session. */
-@Composable
-private fun SessionBarChart(
-    sessions: List<Pair<ExerciseHistoryPointResponse, Boolean>>,
-    valueFor: (ExerciseHistoryPointResponse) -> Float,
-    axisBaseStep: Float,
-    modifier: Modifier = Modifier
-) {
-    if (sessions.isEmpty()) {
-        Box(
-            modifier = modifier.height(BAR_AREA_HEIGHT + 24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(text = "No sessions in this range.", style = MaterialTheme.typography.bodySmall, color = AppTextMuted)
-        }
-        return
-    }
-
-    val values = sessions.map { valueFor(it.first) }
-    val maxValue = values.maxOrNull()?.takeIf { it > 0f } ?: axisBaseStep
-    val step = axisStepFor(maxValue, axisBaseStep)
-    val axisMax = (kotlin.math.ceil(maxValue / step) * step).let { if (it < maxValue + step * 0.15f) it + step else it }
-    val gridValues = generateSequence(0f) { it + step }.takeWhile { it <= axisMax + step / 2 }.toList()
-
-    Row(modifier = modifier) {
-        // Y axis labels, each centred on its gridline.
-        Box(modifier = Modifier.width(Y_AXIS_WIDTH).height(BAR_AREA_HEIGHT)) {
-            gridValues.forEach { value ->
-                val y = BAR_AREA_HEIGHT * (1f - value / axisMax)
-                Text(
-                    text = formatAxisValue(value),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AppTextMuted,
-                    maxLines = 1,
-                    modifier = Modifier.offset(y = y - 7.dp)
-                )
-            }
-        }
-
-        BoxWithConstraints(modifier = Modifier.weight(1f)) {
-            // Gridlines: the zero line is the solid x axis, the rest are fainter.
-            Canvas(modifier = Modifier.fillMaxWidth().height(BAR_AREA_HEIGHT)) {
-                gridValues.forEach { value ->
-                    val y = size.height * (1f - value / axisMax)
-                    drawLine(
-                        color = if (value == 0f) AppTextMuted.copy(alpha = 0.6f) else GridLine,
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
-                        strokeWidth = 1.dp.toPx()
-                    )
-                }
-            }
-
-            val fits = BAR_SLOT_MIN_WIDTH * sessions.size <= maxWidth
-            val scrollState = rememberScrollState()
-            LaunchedEffect(sessions.size, scrollState.maxValue) {
-                scrollState.scrollTo(scrollState.maxValue)
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (fits) Modifier else Modifier.horizontalScroll(scrollState))
-            ) {
-                sessions.forEachIndexed { index, (point, isNewBest) ->
-                    SessionBar(
-                        fraction = values[index] / axisMax,
-                        isNewBest = isNewBest,
-                        dateLabel = formatBarDate(point.date),
-                        modifier = if (fits) Modifier.weight(1f) else Modifier.width(BAR_SLOT_MIN_WIDTH)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SessionBar(
-    fraction: Float,
-    isNewBest: Boolean,
-    dateLabel: String,
-    modifier: Modifier = Modifier
-) {
-    val barHeight by animateDpAsState(
-        targetValue = BAR_AREA_HEIGHT * fraction.coerceIn(0.03f, 1f),
-        label = "barHeight"
-    )
-    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            modifier = Modifier.height(BAR_AREA_HEIGHT),
-            contentAlignment = Alignment.BottomCenter
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(26.dp)
-                    .height(barHeight)
-                    .background(
-                        if (isNewBest) AppAccent else BarGrey,
-                        RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)
-                    )
-            )
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(text = dateLabel, style = MaterialTheme.typography.labelSmall, color = AppTextMuted, maxLines = 1)
-    }
-}
-
 /** Day/month, e.g. "29/9". */
 private fun formatBarDate(iso: String): String = try {
     LocalDate.parse(iso).format(DateTimeFormatter.ofPattern("d/M"))
 } catch (e: Exception) {
     iso
 }
-
-private fun formatDayMonth(date: LocalDate): String = date.format(DateTimeFormatter.ofPattern("d/M"))
 
 /** One session: date, PR badge and total volume, tap to show/hide the full
  *  set table. Collapsed, it shows the set count and the session's top set. */
@@ -1135,11 +881,176 @@ private fun formatHistoryDateShort(iso: String): String {
 }
 
 // ---------------------------------------------------------------------------
-// Line chart (Heaviest set / Est. 1RM)
+// Progress chart card (metric toggle, summary header, chart, range picker)
 // ---------------------------------------------------------------------------
 
-private val LINE_CHART_HEIGHT = 170.dp
-private val LINE_DATE_ROW = 18.dp
+/**
+ * The exercise's progress chart, health-app style: a big summary number on
+ * top that turns into the touched session while you scrub, the chart, and a
+ * segmented range picker underneath. Heaviest set / Est. 1RM are a line
+ * (bests get a solid dot); volume is bars, one per day for W/M, summed per
+ * week for 3M/6M and per month for Y/All so long ranges stay readable.
+ */
+@Composable
+private fun ExerciseChartCard(
+    history: ExerciseHistoryResponse,
+    filtered: List<Pair<ExerciseHistoryPointResponse, Boolean>>,
+    metrics: List<HistoryMetric>,
+    selectedMetric: HistoryMetric,
+    onMetric: (HistoryMetric) -> Unit,
+    selectedRange: HistoryTimeRange,
+    onRange: (HistoryTimeRange) -> Unit,
+    windowStart: LocalDate,
+    today: LocalDate
+) {
+    val isBodyweight = history.isBodyweight
+    val isVolume = selectedMetric == HistoryMetric.TOTAL_VOLUME
+    val window = ChartWindow(if (windowStart.isAfter(today)) today else windowStart, today)
+    val bucketDays = if (!isVolume) 1 else when (selectedRange) {
+        HistoryTimeRange.ONE_WEEK, HistoryTimeRange.ONE_MONTH -> 1
+        HistoryTimeRange.THREE_MONTHS, HistoryTimeRange.SIX_MONTHS -> 7
+        HistoryTimeRange.ONE_YEAR, HistoryTimeRange.ALL -> 30
+    }
+    fun dateOf(point: ExerciseHistoryPointResponse): LocalDate =
+        runCatching { LocalDate.parse(point.date) }.getOrNull() ?: today
+
+    // Bars: sessions grouped into buckets (each is the sessions it holds).
+    val buckets: List<Pair<LocalDate, List<Pair<ExerciseHistoryPointResponse, Boolean>>>> =
+        remember(filtered, bucketDays, isVolume) {
+            if (!isVolume) emptyList()
+            else filtered.groupBy { chartBucketStart(dateOf(it.first), bucketDays) }.toList().sortedBy { it.first.toEpochDay() }
+        }
+    val chartPoints: List<ChartPoint> = remember(filtered, buckets, selectedMetric) {
+        if (isVolume) {
+            buckets.map { (start, group) ->
+                ChartPoint(
+                    date = start,
+                    value = group.sumOf { metricValue(it.first, selectedMetric, isBodyweight).toDouble() }.toFloat(),
+                    highlight = group.any { it.second }
+                )
+            }
+        } else {
+            filtered.map { (point, isNewBest) ->
+                ChartPoint(dateOf(point), metricValue(point, selectedMetric, isBodyweight), isNewBest)
+            }
+        }
+    }
+
+    var selected by remember(selectedRange, selectedMetric) { mutableStateOf<Int?>(null) }
+    val unit = if (selectedMetric == HistoryMetric.HEAVIEST_SET && isBodyweight) "reps" else Units.weightLabel
+    fun valueText(v: Float): String =
+        if (isVolume) String.format("%,d", v.roundToInt()) else oneDecimal(v.toDouble())
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(AppSurface, RoundedCornerShape(20.dp))
+            .padding(16.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            metrics.forEach { metric ->
+                ChartChip(text = metric.label, selected = metric == selectedMetric, onClick = { onMetric(metric) })
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+
+        val pick = selected?.takeIf { it in chartPoints.indices }
+        when {
+            chartPoints.isEmpty() -> ChartSummaryHeader(
+                label = selectedMetric.label,
+                value = "-",
+                unit = "",
+                caption = chartWindowCaption(window.start, window.end)
+            )
+            pick != null && isVolume -> {
+                val (start, group) = buckets[pick]
+                val caption = when (bucketDays) {
+                    1 -> start.format(DateTimeFormatter.ofPattern("EEE d MMM yyyy"))
+                    7 -> "Week of ${start.format(DateTimeFormatter.ofPattern("d MMM yyyy"))}"
+                    else -> start.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+                } + if (bucketDays > 1) " · ${group.size} ${if (group.size == 1) "session" else "sessions"}" else ""
+                ChartSummaryHeader(
+                    label = "Total volume",
+                    labelColor = AppAccent,
+                    value = valueText(chartPoints[pick].value),
+                    unit = unit,
+                    caption = caption
+                )
+            }
+            pick != null -> {
+                val point = filtered[pick].first
+                val detail = lineTooltip(point, selectedMetric, isBodyweight).second
+                ChartSummaryHeader(
+                    label = if (filtered[pick].second) "${selectedMetric.label} · new best" else selectedMetric.label,
+                    labelColor = AppAccent,
+                    value = valueText(chartPoints[pick].value),
+                    unit = unit,
+                    caption = "${formatHistoryDate(point.date)} · $detail"
+                )
+            }
+            else -> {
+                val values = chartPoints.map { it.value }
+                val label: String
+                val value: Float
+                if (isVolume) {
+                    label = when (bucketDays) {
+                        1 -> "Avg per session"
+                        7 -> "Avg per week"
+                        else -> "Avg per month"
+                    }
+                    value = values.average().toFloat()
+                } else {
+                    label = "Latest"
+                    value = values.last()
+                }
+                val delta = if (!isVolume && values.size >= 2) values.last() - values.first() else 0f
+                ChartSummaryHeader(
+                    label = label,
+                    value = valueText(value),
+                    unit = unit,
+                    caption = chartWindowCaption(window.start, window.end),
+                    badge = if (abs(delta) >= 0.05f) {
+                        "${if (delta > 0f) "+" else "−"}${oneDecimal(abs(delta).toDouble())} $unit"
+                    } else null,
+                    badgePositive = delta > 0f
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        if (isVolume) {
+            HealthBarChart(
+                points = chartPoints,
+                window = window,
+                bucketDays = bucketDays,
+                selectedIndex = selected,
+                onSelect = { selected = it },
+                emptyText = "No sessions in this range."
+            )
+        } else {
+            HealthLineChart(
+                points = chartPoints,
+                window = window,
+                selectedIndex = selected,
+                onSelect = { selected = it },
+                showAllDots = chartPoints.size <= 40,
+                emptyText = "No sessions in this range."
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        val ranges = HistoryTimeRange.values()
+        ChartRangePicker(
+            options = ranges.map { it.label },
+            selectedIndex = ranges.indexOf(selectedRange),
+            onSelect = { onRange(ranges[it]) }
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Metric helpers
+// ---------------------------------------------------------------------------
 
 /** Best estimated one-rep max of a session (Epley: weight × (1 + reps / 30)),
  *  from sets of 1-15 reps with weight on the bar, and the set it came from. */
@@ -1148,179 +1059,6 @@ private fun bestE1rm(point: ExerciseHistoryPointResponse): Pair<Double, SetEntry
         .filter { (it.weightKg ?: 0.0) > 0.0 && it.reps in 1..15 }
         .map { (it.weightKg ?: 0.0) * (1 + it.reps / 30.0) to it }
         .maxByOrNull { it.first }
-
-/**
- * Each session as a dot on a line, oldest on the left, spaced by date (so a
- * two-week break shows as a longer stretch), with a soft fade underneath.
- * Sessions that set a new best get a bigger solid dot. Tap anywhere to pick
- * the nearest session and see [tooltipFor] it; tap the same one to clear.
- * The y axis starts just under the lowest value rather than at 0, so the
- * climb is visible.
- */
-@Composable
-private fun SessionLineChart(
-    sessions: List<Pair<ExerciseHistoryPointResponse, Boolean>>,
-    valueFor: (ExerciseHistoryPointResponse) -> Float,
-    axisBaseStep: Float,
-    tooltipFor: (ExerciseHistoryPointResponse) -> Pair<String, String>,
-    modifier: Modifier = Modifier
-) {
-    if (sessions.isEmpty()) {
-        Box(
-            modifier = modifier.height(LINE_CHART_HEIGHT + LINE_DATE_ROW),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(text = "No sessions in this range.", style = MaterialTheme.typography.bodySmall, color = AppTextMuted)
-        }
-        return
-    }
-
-    val values = sessions.map { valueFor(it.first) }
-    val maxValue = values.maxOrNull()?.takeIf { it > 0f } ?: axisBaseStep
-    val minValue = values.filter { it > 0f }.minOrNull() ?: 0f
-    val step = axisStepFor((maxValue - minValue).coerceAtLeast(axisBaseStep), axisBaseStep)
-    val axisMax = (kotlin.math.ceil(maxValue / step) * step).let { if (it < maxValue + step * 0.15f) it + step else it }
-    val axisMin = (kotlin.math.floor(minValue / step) * step - step).coerceAtLeast(0f)
-    val gridValues = generateSequence(axisMin) { it + step }.takeWhile { it <= axisMax + step / 2 }.toList()
-
-    val dates = sessions.map { runCatching { LocalDate.parse(it.first.date) }.getOrNull() ?: LocalDate.now() }
-    val firstDay = dates.first().toEpochDay()
-    val spanDays = (dates.last().toEpochDay() - firstDay).coerceAtLeast(0L)
-
-    var selected by remember(sessions) { mutableStateOf<Int?>(null) }
-    val textMeasurer = rememberTextMeasurer()
-    val labelStyle = MaterialTheme.typography.labelSmall.copy(color = AppTextMuted)
-    val tipTitleStyle = MaterialTheme.typography.labelSmall.copy(color = AppTextSecondary)
-    val tipValueStyle = MaterialTheme.typography.labelLarge.copy(color = AppTextPrimary, fontWeight = FontWeight.Bold)
-
-    Row(modifier = modifier) {
-        // Y axis labels, each centred on its gridline (same as the bar chart).
-        Box(modifier = Modifier.width(Y_AXIS_WIDTH).height(LINE_CHART_HEIGHT)) {
-            gridValues.forEach { value ->
-                val y = LINE_CHART_HEIGHT * (1f - (value - axisMin) / (axisMax - axisMin))
-                Text(
-                    text = formatAxisValue(value),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AppTextMuted,
-                    maxLines = 1,
-                    modifier = Modifier.offset(y = y - 7.dp)
-                )
-            }
-        }
-
-        Canvas(
-            modifier = Modifier
-                .weight(1f)
-                .height(LINE_CHART_HEIGHT + LINE_DATE_ROW)
-                .pointerInput(sessions) {
-                    detectTapGestures { tap ->
-                        val pad = 8.dp.toPx()
-                        val usable = size.width - pad * 2
-                        val xs = dates.map { d ->
-                            if (spanDays == 0L) size.width / 2f
-                            else pad + usable * (d.toEpochDay() - firstDay) / spanDays.toFloat()
-                        }
-                        val nearest = xs.indices.minByOrNull { kotlin.math.abs(xs[it] - tap.x) }
-                        selected = if (nearest == selected) null else nearest
-                    }
-                }
-        ) {
-            val chartH = LINE_CHART_HEIGHT.toPx()
-            val pad = 8.dp.toPx()
-            val usable = size.width - pad * 2
-            fun xOf(i: Int): Float =
-                if (spanDays == 0L) size.width / 2f
-                else pad + usable * (dates[i].toEpochDay() - firstDay) / spanDays.toFloat()
-            fun yOf(v: Float): Float = chartH * (1f - (v - axisMin) / (axisMax - axisMin))
-
-            // Gridlines.
-            gridValues.forEach { value ->
-                val y = yOf(value)
-                drawLine(GridLine, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
-            }
-
-            val pts = values.indices.map { Offset(xOf(it), yOf(values[it].coerceAtLeast(axisMin))) }
-
-            // Fade under the line, then the line.
-            if (pts.size >= 2) {
-                val line = Path().apply {
-                    moveTo(pts.first().x, pts.first().y)
-                    pts.drop(1).forEach { lineTo(it.x, it.y) }
-                }
-                val area = Path().apply {
-                    addPath(line)
-                    lineTo(pts.last().x, chartH)
-                    lineTo(pts.first().x, chartH)
-                    close()
-                }
-                drawPath(
-                    area,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(AppAccent.copy(alpha = 0.32f), AppAccent.copy(alpha = 0f)),
-                        startY = 0f,
-                        endY = chartH
-                    )
-                )
-                drawPath(
-                    line,
-                    color = AppAccent,
-                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-            }
-
-            // Dots: big and solid for a new best, small and hollow otherwise.
-            sessions.forEachIndexed { i, (_, isNewBest) ->
-                if (isNewBest) {
-                    drawCircle(AppSurface, radius = 6.dp.toPx(), center = pts[i])
-                    drawCircle(AppAccent, radius = 4.5.dp.toPx(), center = pts[i])
-                } else {
-                    drawCircle(AppSurface, radius = 2.4.dp.toPx(), center = pts[i])
-                    drawCircle(AppAccent, radius = 2.4.dp.toPx(), center = pts[i], style = Stroke(1.4.dp.toPx()))
-                }
-            }
-
-            // Date labels: up to 5, evenly picked, never overlapping the edges.
-            val labelCount = minOf(5, sessions.size)
-            val labelIdx = if (labelCount <= 1) listOf(0)
-            else (0 until labelCount).map { it * (sessions.size - 1) / (labelCount - 1) }.distinct()
-            labelIdx.forEach { i ->
-                val layout = textMeasurer.measure(formatBarDate(sessions[i].first.date), labelStyle)
-                val x = (pts[i].x - layout.size.width / 2f).coerceIn(0f, size.width - layout.size.width)
-                drawText(layout, topLeft = Offset(x, chartH + 4.dp.toPx()))
-            }
-
-            // The tapped session: a dashed guide, a ringed dot and its numbers.
-            selected?.let { i ->
-                val p = pts.getOrNull(i) ?: return@let
-                drawLine(
-                    AppTextSecondary,
-                    Offset(p.x, 0f),
-                    Offset(p.x, chartH),
-                    strokeWidth = 1.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
-                )
-                drawCircle(AppAccent, radius = 6.dp.toPx(), center = p)
-                drawCircle(AppTextPrimary, radius = 4.dp.toPx(), center = p)
-
-                val (title, value) = tooltipFor(sessions[i].first)
-                val t = textMeasurer.measure(title, tipTitleStyle)
-                val v = textMeasurer.measure(value, tipValueStyle)
-                val boxW = maxOf(t.size.width, v.size.width) + 20.dp.toPx()
-                val boxH = t.size.height + v.size.height + 14.dp.toPx()
-                val bx = (p.x - boxW / 2f).coerceIn(0f, size.width - boxW)
-                val by = (p.y - boxH - 10.dp.toPx()).let { if (it < 0f) p.y + 12.dp.toPx() else it }
-                drawRoundRect(
-                    color = AppBorder,
-                    topLeft = Offset(bx, by),
-                    size = Size(boxW, boxH),
-                    cornerRadius = CornerRadius(8.dp.toPx())
-                )
-                drawText(t, topLeft = Offset(bx + 10.dp.toPx(), by + 6.dp.toPx()))
-                drawText(v, topLeft = Offset(bx + 10.dp.toPx(), by + 6.dp.toPx() + t.size.height))
-            }
-        }
-    }
-}
 
 /** What a tapped dot shows: "14/10 · top set" over "17.5 kg × 10". */
 private fun lineTooltip(point: ExerciseHistoryPointResponse, metric: HistoryMetric, isBodyweight: Boolean): Pair<String, String> {

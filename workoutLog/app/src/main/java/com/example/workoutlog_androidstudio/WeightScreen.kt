@@ -77,6 +77,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle as DayTextStyle
 import java.time.temporal.ChronoUnit
+import kotlin.math.abs
 import java.util.Locale
 
 /** One weigh-in as the server sends it (always in kg). */
@@ -129,7 +130,7 @@ fun WeightScreen(
     var entries by remember { mutableStateOf<List<WeightEntryResponse>?>(null) } // newest first
     var profile by remember { mutableStateOf(AppDataCache.profile) }
     var loadFailed by remember { mutableStateOf(false) }
-    var range by remember { mutableStateOf(1) } // 0 = 30 D, 1 = 90 D, 2 = ALL
+    var range by remember { mutableStateOf(1) } // 0 = M, 1 = 3M, 2 = 6M, 3 = Y, 4 = All
     var showAll by remember { mutableStateOf(false) }
     var showLogSheet by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<WeightEntryResponse?>(null) }
@@ -322,57 +323,33 @@ fun WeightScreen(
             // ---- Trend ----
             if (list.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(14.dp))
-                UnitToggle(
-                    options = listOf("30 D", "90 D", "ALL"),
-                    selectedIndex = range,
-                    onSelect = { range = it },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(10.dp))
+                val today = LocalDate.now()
                 val oldestShown = when (range) {
-                    0 -> LocalDate.now().minusDays(30)
-                    1 -> LocalDate.now().minusDays(90)
-                    else -> LocalDate.MIN
+                    0 -> today.minusMonths(1)
+                    1 -> today.minusMonths(3)
+                    2 -> today.minusMonths(6)
+                    3 -> today.minusYears(1)
+                    else -> null
                 }
                 val shown = list
-                    .filter { runCatching { !LocalDate.parse(it.date).isBefore(oldestShown) }.getOrDefault(true) }
+                    .filter { e -> oldestShown == null || runCatching { !LocalDate.parse(e.date).isBefore(oldestShown) }.getOrDefault(true) }
                     .sortedBy { it.date }
                 val weekAverage = latest?.let { newest ->
                     val newestDay = LocalDate.parse(newest.date)
                     list.filter { ChronoUnit.DAYS.between(LocalDate.parse(it.date), newestDay) in 0L..6L }
                         .map { it.weightKg }.average()
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(AppSurface, RoundedCornerShape(20.dp))
-                        .padding(16.dp)
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = "7-DAY AVERAGE", style = MaterialTheme.typography.labelSmall, color = AppTextMuted)
-                            Text(
-                                text = weekAverage?.let { "${oneDp(Units.fromKg(it))} ${Units.weightLabel}" } ?: "-",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = AppTextPrimary
-                            )
-                        }
-                        if (targetKg != null) {
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(text = "TARGET", style = MaterialTheme.typography.labelSmall, color = AppTextMuted)
-                                Text(
-                                    text = Units.weightWithUnit(targetKg),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AppTextSecondary
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    WeightChart(entries = shown, targetKg = targetKg, modifier = Modifier.fillMaxWidth().height(140.dp))
-                }
+                WeightTrendCard(
+                    shown = shown,
+                    windowStart = oldestShown
+                        ?: shown.firstOrNull()?.let { runCatching { LocalDate.parse(it.date) }.getOrNull() }
+                        ?: today,
+                    today = today,
+                    weekAverageKg = weekAverage,
+                    targetKg = targetKg,
+                    range = range,
+                    onRange = { range = it }
+                )
 
                 // ---- Entries ----
                 Text(
@@ -784,67 +761,82 @@ private fun DateChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 /**
- * Weigh-ins as grey dots, with a 7-day average line over them (each point is
- * the mean of the weigh-ins within 3 days either side) and a dashed target
- * line. [entries] is oldest first.
+ * Weight trend, health-app style: the 7-day average as a smooth line over
+ * the raw weigh-ins (faint dots), the target as a dashed line, a summary
+ * number on top that switches to the touched weigh-in while you scrub, and a
+ * range picker underneath. Each point on the line is the mean of the
+ * weigh-ins within 3 days either side. [shown] is oldest first.
  */
 @Composable
-private fun WeightChart(entries: List<WeightEntryResponse>, targetKg: Double?, modifier: Modifier = Modifier) {
-    val measurer = rememberTextMeasurer()
-    val labelStyle = TextStyle(color = AppTextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-    if (entries.isEmpty()) {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            Text("No weigh-ins in this range.", style = MaterialTheme.typography.bodySmall, color = AppTextMuted)
-        }
-        return
+private fun WeightTrendCard(
+    shown: List<WeightEntryResponse>,
+    windowStart: LocalDate,
+    today: LocalDate,
+    weekAverageKg: Double?,
+    targetKg: Double?,
+    range: Int,
+    onRange: (Int) -> Unit
+) {
+    val dates = shown.map { runCatching { LocalDate.parse(it.date) }.getOrNull() ?: today }
+    val values = shown.map { Units.fromKg(it.weightKg).toFloat() }
+    val average = dates.indices.map { i ->
+        dates.indices.filter { abs(ChronoUnit.DAYS.between(dates[it], dates[i])) <= 3 }
+            .map { values[it] }.average().toFloat()
     }
-    val days = entries.map { LocalDate.parse(it.date).toEpochDay() }
-    val values = entries.map { Units.fromKg(it.weightKg) }
-    val average = days.indices.map { i ->
-        val near = days.indices.filter { Math.abs(days[it] - days[i]) <= 3 }
-        near.map { values[it] }.average()
-    }
-    val target = targetKg?.let { Units.fromKg(it) }
-    val low = (values + listOfNotNull(target)).min()
-    val high = (values + listOfNotNull(target)).max()
-    val pad = Math.max(0.5, (high - low) * 0.12)
-    val yMin = low - pad
-    val yMax = high + pad
-    val firstDay = days.first()
-    val daySpan = Math.max(1L, days.last() - firstDay).toFloat()
+    val linePoints = remember(shown) { dates.indices.map { ChartPoint(dates[it], average[it]) } }
+    val rawPoints = remember(shown) { dates.indices.map { ChartPoint(dates[it], values[it]) } }
+    val target = targetKg?.let { Units.fromKg(it).toFloat() }
+    val window = ChartWindow(if (windowStart.isAfter(today)) today else windowStart, today)
+    var selected by remember(range) { mutableStateOf<Int?>(null) }
+    val pick = selected?.takeIf { it in shown.indices }
 
-    Canvas(modifier = modifier) {
-        val inset = 8.dp.toPx()
-        val w = size.width - inset * 2
-        val h = size.height - inset * 2
-        fun x(day: Long): Float = if (days.size == 1) size.width / 2f else inset + (day - firstDay) / daySpan * w
-        fun y(v: Double): Float = inset + ((yMax - v) / (yMax - yMin)).toFloat() * h
-
-        if (target != null) {
-            val ty = y(target)
-            drawLine(
-                color = AppTextMuted,
-                start = Offset(inset, ty),
-                end = Offset(size.width - inset, ty),
-                strokeWidth = 1.5.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(AppSurface, RoundedCornerShape(20.dp))
+            .padding(16.dp)
+    ) {
+        if (pick != null) {
+            ChartSummaryHeader(
+                label = "Weigh-in",
+                labelColor = AppAccent,
+                value = oneDp(values[pick].toDouble()),
+                unit = Units.weightLabel,
+                caption = "${dates[pick].format(DateTimeFormatter.ofPattern("EEE d MMM yyyy"))} · 7-day avg ${oneDp(average[pick].toDouble())}"
             )
-            val layout = measurer.measure("TARGET ${formatDecimal(Math.round(target * 10) / 10.0)}", labelStyle)
-            drawText(layout, topLeft = Offset(size.width - inset - layout.size.width, ty - layout.size.height - 2.dp.toPx()))
+        } else {
+            // Change over the range, green when it moved toward the target.
+            val delta = if (average.size >= 2) average.last() - average.first() else 0f
+            val towardTarget = target?.let { t -> abs(average.last() - t) < abs(average.first() - t) }
+            ChartSummaryHeader(
+                label = "7-day average",
+                value = weekAverageKg?.let { oneDp(Units.fromKg(it)) } ?: "-",
+                unit = Units.weightLabel,
+                caption = chartWindowCaption(window.start, window.end),
+                badge = if (towardTarget != null && abs(delta) >= 0.05f) {
+                    "${if (delta > 0f) "+" else "−"}${oneDp(abs(delta).toDouble())} ${Units.weightLabel}"
+                } else null,
+                badgePositive = towardTarget == true
+            )
         }
-        days.indices.forEach { i ->
-            drawCircle(AppTextMuted, radius = 2.5.dp.toPx(), center = Offset(x(days[i]), y(values[i])))
-        }
-        if (days.size >= 2) {
-            val path = Path()
-            days.indices.forEach { i ->
-                val px = x(days[i])
-                val py = y(average[i])
-                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
-            }
-            drawPath(path, AppAccent, style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-        }
-        val last = days.lastIndex
-        drawCircle(AppAccent, radius = 4.dp.toPx(), center = Offset(x(days[last]), y(average[last])))
+        Spacer(modifier = Modifier.height(12.dp))
+        HealthLineChart(
+            points = linePoints,
+            window = window,
+            selectedIndex = pick,
+            onSelect = { selected = it },
+            backgroundPoints = rawPoints,
+            reference = target,
+            referenceLabel = target?.let { "Target ${oneDp(it.toDouble())}" },
+            showAllDots = false,
+            height = 160.dp,
+            emptyText = "No weigh-ins in this range."
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        ChartRangePicker(
+            options = listOf("M", "3M", "6M", "Y", "All"),
+            selectedIndex = range,
+            onSelect = onRange
+        )
     }
 }
