@@ -352,16 +352,6 @@ fun HomeScreen(
     }
 
     workoutPendingDelete?.let { workout ->
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.6f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { workoutPendingDelete = null }
-        )
         _root_ide_package_.com.example.workoutlog_androidstudio.DeleteConfirmationPopup(
             title = "Delete workout?",
             message = "\"${workout.title}\" will be permanently deleted. This can't be undone.",

@@ -219,16 +219,6 @@ fun WorkoutsScreen(
         }
 
         templatePendingDelete?.let { template ->
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.6f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { templatePendingDelete = null }
-            )
             DeleteConfirmationPopup(
                 title = "Delete this workout routine?",
                 message = "\"${template.name}\" will be permanently deleted. This can't be undone.",

@@ -6,6 +6,8 @@ import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -44,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,9 +56,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun TagChip(text: String, modifier: Modifier = Modifier) {
@@ -185,6 +187,85 @@ fun LoadingOrError(
     }
 }
 
+/** What a centre pop-up's content can call: [close] fades the pop-up and
+ *  the dimmed background out first, then runs the action (Cancel, Delete...). */
+class CenterPopupScope internal constructor(private val onClose: (() -> Unit) -> Unit) {
+    fun close(then: () -> Unit) = onClose(then)
+}
+
+/**
+ * The shared frame for every centre pop-up (delete confirmations, End workout,
+ * Save past workout). It dims the whole screen behind the card, the same way
+ * [AppBottomSheet] does, so the pop-up stands out. The dim fades in while the
+ * card fades and grows slightly into place; closing plays it in reverse.
+ * Tapping the dimmed area or pressing back calls [onDismissRequest].
+ */
+@Composable
+fun AppCenterPopup(
+    onDismissRequest: () -> Unit,
+    content: @Composable CenterPopupScope.() -> Unit
+) {
+    val transitionState = remember { MutableTransitionState(false) }
+    LaunchedEffect(Unit) { transitionState.targetState = true }
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    val popupScope = remember {
+        CenterPopupScope(onClose = { then ->
+            if (!closing) {
+                closing = true
+                transitionState.targetState = false
+                scope.launch {
+                    delay(200)
+                    then()
+                }
+            }
+        })
+    }
+
+    Dialog(
+        onDismissRequest = { popupScope.close(onDismissRequest) },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            AnimatedVisibility(
+                visibleState = transitionState,
+                enter = fadeIn(animationSpec = tween(260)),
+                exit = fadeOut(animationSpec = tween(200)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { popupScope.close(onDismissRequest) }
+                        )
+                )
+            }
+            AnimatedVisibility(
+                visibleState = transitionState,
+                enter = fadeIn(animationSpec = tween(220)) +
+                    scaleIn(initialScale = 0.92f, animationSpec = tween(260, easing = FastOutSlowInEasing)),
+                exit = fadeOut(animationSpec = tween(180)) +
+                    scaleOut(targetScale = 0.95f, animationSpec = tween(200, easing = FastOutSlowInEasing))
+            ) {
+                // Swallow taps on the card so they don't reach the dim behind it.
+                Box(
+                    modifier = Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                ) {
+                    popupScope.content()
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun DeleteConfirmationPopup(
     title: String,
@@ -193,11 +274,7 @@ fun DeleteConfirmationPopup(
     onCancel: () -> Unit,
     confirmLabel: String = "Delete"
 ) {
-    Popup(
-        alignment = Alignment.Center,
-        onDismissRequest = onCancel,
-        properties = PopupProperties(focusable = true, dismissOnClickOutside = true)
-    ) {
+    AppCenterPopup(onDismissRequest = onCancel) {
         Column(
             modifier = Modifier
                 .width(300.dp)
@@ -212,11 +289,11 @@ fun DeleteConfirmationPopup(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                TextButton(onClick = onCancel, modifier = Modifier.weight(1f)) {
+                TextButton(onClick = { close(onCancel) }, modifier = Modifier.weight(1f)) {
                     Text(text = "Cancel", color = AppTextSecondary)
                 }
                 Button(
-                    onClick = onConfirm,
+                    onClick = { close(onConfirm) },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = AppDanger, contentColor = Color.White)

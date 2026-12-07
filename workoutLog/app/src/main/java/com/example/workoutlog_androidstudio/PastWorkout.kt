@@ -312,11 +312,7 @@ fun SavePastWorkoutPopup(
     onSave: () -> Unit,
     onEdit: () -> Unit
 ) {
-    androidx.compose.ui.window.Popup(
-        alignment = Alignment.Center,
-        onDismissRequest = onEdit,
-        properties = androidx.compose.ui.window.PopupProperties(focusable = true, dismissOnClickOutside = true)
-    ) {
+    AppCenterPopup(onDismissRequest = onEdit) {
         Column(
             modifier = Modifier
                 .width(310.dp)
@@ -340,11 +336,11 @@ fun SavePastWorkoutPopup(
             )
             Spacer(modifier = Modifier.height(18.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TextButton(onClick = onEdit, modifier = Modifier.weight(1f)) {
+                TextButton(onClick = { close(onEdit) }, modifier = Modifier.weight(1f)) {
                     Text(text = "Edit sets", color = AppTextSecondary)
                 }
                 Button(
-                    onClick = onSave,
+                    onClick = { close(onSave) },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)

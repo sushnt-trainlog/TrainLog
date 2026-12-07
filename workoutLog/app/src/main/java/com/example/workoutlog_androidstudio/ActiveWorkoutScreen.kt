@@ -1500,11 +1500,7 @@ private fun EndWorkoutPopup(
             .atZone(java.time.ZoneId.systemDefault()).toLocalTime()
         return formatGymTime(context, time.hour, time.minute)
     }
-    androidx.compose.ui.window.Popup(
-        alignment = Alignment.Center,
-        onDismissRequest = onKeepGoing,
-        properties = androidx.compose.ui.window.PopupProperties(focusable = true, dismissOnClickOutside = true)
-    ) {
+    AppCenterPopup(onDismissRequest = onKeepGoing) {
         Column(
             modifier = Modifier
                 .width(300.dp)
@@ -1521,7 +1517,7 @@ private fun EndWorkoutPopup(
                         color = AppTextSecondary
                     )
                     Spacer(modifier = Modifier.height(18.dp))
-                    PopupButtons(secondary = "Keep going", onSecondary = onKeepGoing, primary = "Discard", onPrimary = onDiscard)
+                    PopupButtons(secondary = "Keep going", onSecondary = { close(onKeepGoing) }, primary = "Discard", onPrimary = { close(onDiscard) })
                 }
                 lastSetSeconds != null -> {
                     val finishedAt = lastSetSeconds + AFTER_LAST_SET_SECONDS
@@ -1540,19 +1536,19 @@ private fun EndWorkoutPopup(
                     )
                     Spacer(modifier = Modifier.height(18.dp))
                     Button(
-                        onClick = { onEnd(finishedAt) },
+                        onClick = { close { onEnd(finishedAt) } },
                         modifier = Modifier.fillMaxWidth().height(46.dp),
                         shape = RoundedCornerShape(13.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = AppAccent, contentColor = AppOnAccent)
                     ) { Text("Finished at ${clock(finishedAt)}", fontWeight = FontWeight.Bold) }
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
-                        onClick = { onEnd(null) },
+                        onClick = { close { onEnd(null) } },
                         modifier = Modifier.fillMaxWidth().height(46.dp),
                         shape = RoundedCornerShape(13.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = AppSurfaceVariant, contentColor = AppTextPrimary)
                     ) { Text("Finished just now", fontWeight = FontWeight.SemiBold) }
-                    TextButton(onClick = onKeepGoing, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { close(onKeepGoing) }, modifier = Modifier.fillMaxWidth()) {
                         Text("Keep going", color = AppTextSecondary)
                     }
                 }
@@ -1565,7 +1561,7 @@ private fun EndWorkoutPopup(
                         PopupStat(setCount.toString(), "SETS", Modifier.weight(1f))
                     }
                     Spacer(modifier = Modifier.height(18.dp))
-                    PopupButtons(secondary = "Keep going", onSecondary = onKeepGoing, primary = "End workout", onPrimary = { onEnd(null) })
+                    PopupButtons(secondary = "Keep going", onSecondary = { close(onKeepGoing) }, primary = "End workout", onPrimary = { close { onEnd(null) } })
                 }
             }
         }
