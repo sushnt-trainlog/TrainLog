@@ -126,7 +126,10 @@ data class ProgressExerciseResponse(
     val change3mReps: Int? = null,
     val e1rmChange3m: Double? = null,
     val primaryMuscles: List<String> = emptyList(),
-    val secondaryMuscles: List<String> = emptyList()
+    val secondaryMuscles: List<String> = emptyList(),
+    // Plateau: weeks since its best est. 1RM (top-set reps for bodyweight)
+    // last went up, while it's still being trained. null = not stuck.
+    val stalledWeeks: Int? = null
 )
 
 /** A session that set a record for its exercise. kind: "WEIGHT" = heavier
@@ -318,7 +321,10 @@ data class WorkoutSummaryResponse(
     // Sets per exercise, in the order first logged - cardio excluded. The app
     // reads which part of each muscle an exercise works (incline press ->
     // upper chest, ...) to tell whether a workout was complete.
-    val exerciseSets: List<ExerciseSetCountResponse> = emptyList()
+    val exerciseSets: List<ExerciseSetCountResponse> = emptyList(),
+    // When it ended, in the user's zone ("2026-12-04T18:42:10") - the app's
+    // recovery model fades each muscle's fatigue from this moment.
+    val endedAt: String? = null
 )
 
 /** One exercise's set count inside a workout summary. */
@@ -373,6 +379,13 @@ data class TrainingPlanResponse(val plan: String? = null, val promptDismissed: B
 
 @Serializable
 data class SaveTrainingPlanRequest(val plan: String? = null, val promptDismissed: Boolean? = null)
+
+/** Profile -> Weight: log a weigh-in. [date] is an ISO day ("2026-11-04"); left out = today. */
+@Serializable
+data class WeightEntryRequest(val weightKg: Double, val date: String? = null)
+
+@Serializable
+data class WeightEntryResponse(val id: Int, val date: String, val weightKg: Double)
 
 /** What the app sends to edit the profile. Any field left null keeps its
  *  current value - workoutsLogged/totalVolumeKg/bmi/weeksActive aren't here
@@ -518,7 +531,7 @@ fun Application.module() {
         // Creates any of these tables that don't already exist yet. Safe to run
         // on every startup (including every future deploy) - it never touches
         // a table that's already there.
-        SchemaUtils.create(Users, Exercises, Workouts, SetEntries, AthleteProfile, WorkoutTemplates, WorkoutTemplateExercises, HiddenExercises, Feedback)
+        SchemaUtils.create(Users, Exercises, Workouts, SetEntries, AthleteProfile, WorkoutTemplates, WorkoutTemplateExercises, HiddenExercises, Feedback, WeightEntries)
     }
 
     migrateSetEntriesWeightNullable()
@@ -1257,7 +1270,8 @@ fun Application.module() {
                                 volumeLabel = "%,.0f KG".format(totalVolume),
                                 tags = tags,
                                 muscleSets = muscleSets,
-                                exerciseSets = exerciseSets
+                                exerciseSets = exerciseSets,
+                                endedAt = endedAt.withNano(0).toString()
                             )
                         }
                 }
@@ -1713,6 +1727,11 @@ fun Application.module() {
                         if (request.weeklyWorkoutTarget != null) { it[weeklyWorkoutTarget] = request.weeklyWorkoutTarget }
                         request.sex?.trim()?.uppercase()?.takeIf { s -> s in setOf("MALE", "FEMALE", "UNSPECIFIED") }?.let { s -> it[sex] = s }
                     }
+                    // A weight typed into the profile counts as today's weigh-in,
+                    // so the history starts from it.
+                    if (request.weightKg != null) {
+                        recordWeight(me, LocalDate.now(zone).toString(), request.weightKg)
+                    }
                     true
                 }
 
@@ -1722,6 +1741,66 @@ fun Application.module() {
                 }
 
                 call.respond(loadProfileResponse(me, zone)!!)
+            }
+
+            // Weigh-ins (Profile -> Weight), newest first.
+            get("/weight-entries") {
+                val me = call.userId()
+                val entries = transaction {
+                    WeightEntries.selectAll()
+                        .where { WeightEntries.userId eq me }
+                        .orderBy(WeightEntries.date, SortOrder.DESC)
+                        .limit(1000)
+                        .map { WeightEntryResponse(it[WeightEntries.id], it[WeightEntries.date], it[WeightEntries.weightKg]) }
+                }
+                call.respond(entries)
+            }
+
+            // Logs a weigh-in. One per day: logging the same day again replaces
+            // it. The profile's weight follows the latest entry.
+            post("/weight-entries") {
+                val me = call.userId()
+                val zone = call.userZone()
+                val request = try {
+                    call.receive<WeightEntryRequest>()
+                } catch (e: Exception) {
+                    call.respondText("invalid request body", status = HttpStatusCode.BadRequest)
+                    return@post
+                }
+                if (!(request.weightKg.isFinite() && request.weightKg in 20.0..400.0)) {
+                    call.respondText("weight must be between 20 and 400 kg", status = HttpStatusCode.BadRequest)
+                    return@post
+                }
+                val today = LocalDate.now(zone)
+                val date = if (request.date == null) today else runCatching { LocalDate.parse(request.date) }.getOrNull()
+                if (date == null || date.isAfter(today.plusDays(1)) || date.isBefore(today.minusYears(10))) {
+                    call.respondText("date must be a real day, not in the future", status = HttpStatusCode.BadRequest)
+                    return@post
+                }
+                val saved = transaction {
+                    recordWeight(me, date.toString(), request.weightKg)
+                    WeightEntries.selectAll()
+                        .where { (WeightEntries.userId eq me) and (WeightEntries.date eq date.toString()) }
+                        .single()
+                        .let { WeightEntryResponse(it[WeightEntries.id], it[WeightEntries.date], it[WeightEntries.weightKg]) }
+                }
+                call.respond(HttpStatusCode.Created, saved)
+            }
+
+            delete("/weight-entries/{id}") {
+                val me = call.userId()
+                val id = call.parameters["id"]?.toIntOrNull()
+                if (id == null) {
+                    call.respondText("invalid id", status = HttpStatusCode.BadRequest)
+                    return@delete
+                }
+                val deleted = transaction {
+                    val n = WeightEntries.deleteWhere { (WeightEntries.id eq id) and (WeightEntries.userId eq me) }
+                    if (n > 0) syncProfileWeight(me)
+                    n > 0
+                }
+                if (deleted) call.respond(HttpStatusCode.NoContent)
+                else call.respondText("no such weigh-in", status = HttpStatusCode.NotFound)
             }
 
             // Feedback from Profile -> Send feedback: saved, then forwarded to
@@ -2880,9 +2959,54 @@ private fun deleteAccount(me: Int) {
         Exercises.deleteWhere { Exercises.userId eq me }
         AthleteProfile.deleteWhere { AthleteProfile.userId eq me }
         Feedback.deleteWhere { Feedback.userId eq me }
+        WeightEntries.deleteWhere { WeightEntries.userId eq me }
         Users.deleteWhere { Users.id eq me }
     }
     userIdCache.entries.removeIf { it.value == me }
+}
+
+/**
+ * Saves a weigh-in for [date] (one per day: an existing one is replaced), then
+ * makes the profile's weight follow the latest entry. Must be called from
+ * inside a transaction { } block.
+ */
+private fun recordWeight(me: Int, date: String, kg: Double) {
+    val existing = WeightEntries.selectAll()
+        .where { (WeightEntries.userId eq me) and (WeightEntries.date eq date) }
+        .limit(1).any()
+    if (existing) {
+        WeightEntries.update({ (WeightEntries.userId eq me) and (WeightEntries.date eq date) }) { it[weightKg] = kg }
+    } else {
+        WeightEntries.insert {
+            it[userId] = me
+            it[WeightEntries.date] = date
+            it[weightKg] = kg
+            it[createdAt] = nowUtc()
+        }
+    }
+    syncProfileWeight(me)
+}
+
+/**
+ * Makes the profile's weight equal the newest weigh-in, keeping the old value
+ * as previousWeightKg so the profile can still show a change. Does nothing
+ * when there are no weigh-ins (the profile keeps its own number). Must be
+ * called from inside a transaction { } block.
+ */
+private fun syncProfileWeight(me: Int) {
+    val latest = WeightEntries.selectAll()
+        .where { WeightEntries.userId eq me }
+        .orderBy(WeightEntries.date, SortOrder.DESC)
+        .limit(1)
+        .singleOrNull()?.get(WeightEntries.weightKg) ?: return
+    val current = AthleteProfile.selectAll().where { AthleteProfile.userId eq me }.singleOrNull()
+        ?.get(AthleteProfile.weightKg) ?: return
+    if (latest != current) {
+        AthleteProfile.update({ AthleteProfile.userId eq me }) {
+            it[previousWeightKg] = current
+            it[weightKg] = latest
+        }
+    }
 }
 
 /** Built-in exercises (no owner) plus this user's own custom ones. */
@@ -3233,6 +3357,28 @@ private fun progressFor(me: Int, zone: ZoneId): ProgressResponse {
                 }
                 if (latest.e1rm > 0.0 && first.e1rm > 0.0) e1rmChange = latest.e1rm - first.e1rm
             }
+
+            // ---- Plateau: no new best (est. 1RM, or top-set reps when it's
+            // bodyweight) for 3+ weeks and 3+ sessions, and it was done in
+            // the last 2 weeks (an exercise they dropped isn't "stuck"). A
+            // new best has to beat the old one by 1%, so rounding noise
+            // doesn't reset the clock. Needs 5+ sessions to say anything.
+            var stalledWeeks: Int? = null
+            if (sessions.size >= 5 && !latest.date.isBefore(today.minusDays(14))) {
+                val useE1rm = latest.e1rm > 0.0
+                fun score(s: Session): Double = if (useE1rm) s.e1rm else if (s.topWeight == null) s.top.reps.toDouble() else 0.0
+                var best = 0.0
+                var bestIdx = -1
+                sessions.forEachIndexed { i, s ->
+                    val v = score(s)
+                    if (v > 0.0 && (bestIdx < 0 || v > best * 1.01)) { best = v; bestIdx = i }
+                }
+                if (bestIdx >= 0) {
+                    val sessionsSince = sessions.size - 1 - bestIdx
+                    val weeks = java.time.temporal.ChronoUnit.DAYS.between(sessions[bestIdx].date, latest.date) / 7
+                    if (sessionsSince >= 3 && weeks >= 3) stalledWeeks = weeks.toInt()
+                }
+            }
             exercises.add(
                 ProgressExerciseResponse(
                     exerciseId = exerciseId,
@@ -3247,7 +3393,8 @@ private fun progressFor(me: Int, zone: ZoneId): ProgressResponse {
                     change3mReps = changeReps,
                     e1rmChange3m = e1rmChange,
                     primaryMuscles = muscleList(sets.first().primaryMuscles),
-                    secondaryMuscles = muscleList(sets.first().secondaryMuscles)
+                    secondaryMuscles = muscleList(sets.first().secondaryMuscles),
+                    stalledWeeks = stalledWeeks
                 )
             )
 

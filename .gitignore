@@ -33,6 +33,12 @@ captures/
 *.jks
 *.keystore
 keystore.properties
+key.properties
+signing.properties
+*.p12
+*.pfx
+# apksigner's v4 signature file, written next to the signed APK
+*.idsig
 
 # ---- IntelliJ IDEA / Android Studio project files ----
 .idea/

@@ -950,6 +950,24 @@ private fun ExerciseCard(
                 color = AppAccent
             )
             Spacer(modifier = Modifier.height(4.dp))
+        } else {
+            // Not heavier, but stronger: more reps at a lighter weight can
+            // still beat the best estimated 1-rep max (Epley).
+            val bestE1rm = remember(history) {
+                history?.history.orEmpty().flatMap { it.sets }.filterNot { it.isDrop }
+                    .mapNotNull { e1rmOf(it.weightKg, it.reps) }.maxOrNull()
+            }
+            val todayE1rm = withLastTimeFilled(listOf(exercise)).first().sets.filterNot { it.isDrop }
+                .mapNotNull { s -> e1rmOf(Units.parseWeightKg(s.kg), s.reps.toIntOrNull() ?: 0) }.maxOrNull()
+            if (bestE1rm != null && todayE1rm != null && todayE1rm > bestE1rm * 1.005) {
+                Text(
+                    text = "New best est. 1RM: ${Units.weightWithUnit(roundE1rm(todayE1rm))} (was ${Units.weightWithUnit(roundE1rm(bestE1rm))})",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppAccent
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+            }
         }
         TextButton(
             onClick = {
@@ -1354,6 +1372,14 @@ private fun topSetOf(sets: List<TopSet>): TopSet? =
 @JvmName("topSetOfEntries")
 private fun topSetOf(sets: List<com.example.workoutlog_androidstudio.api.SetEntryResponse>): TopSet? =
     topSetOf(sets.map { TopSet(it.weightKg?.takeIf { w -> w > 0.0 }, it.reps) })
+
+/** Estimated 1-rep max (Epley: weight x (1 + reps / 30)) of one set, kg.
+ *  Only for 1-15 reps with weight on the bar - past that it's guesswork. */
+private fun e1rmOf(weightKg: Double?, reps: Int): Double? =
+    if (weightKg == null || weightKg <= 0.0 || reps !in 1..15) null else weightKg * (1 + reps / 30.0)
+
+/** To one decimal, so "87.3 kg" not "87.33333 kg". */
+private fun roundE1rm(kg: Double): Double = Math.round(kg * 10) / 10.0
 
 /** Last time's numbers shown in empty set boxes - a dim grey. */
 private val GHOST_TEXT = Color(0xFF55555B)

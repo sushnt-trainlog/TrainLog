@@ -81,7 +81,10 @@ data class ProgressExerciseResponse(
     val e1rmChange3m: Double? = null,
     // Body-map muscles (BodyRegion names) - empty for old custom exercises.
     val primaryMuscles: List<String> = emptyList(),
-    val secondaryMuscles: List<String> = emptyList()
+    val secondaryMuscles: List<String> = emptyList(),
+    /** Weeks with no new best est. 1RM while still being trained - a
+     *  plateau. null = moving fine (or an older server). */
+    val stalledWeeks: Int? = null
 )
 
 @Serializable
@@ -222,6 +225,10 @@ fun ProgressScreen(
             computeUpNext(summaries.orEmpty(), TrainingPlanStore.plan) else null
     }
 
+    // This week's sets per group, push vs pull, skipped groups, streak.
+    val target = AppDataCache.profile?.weeklyWorkoutTarget ?: 6
+    val stats = remember(summaries, target) { summaries?.let { trainingStats(it, target) } }
+
     // At most 3, form check-ins first (the server sends them in that order).
     val insights = remember(progress, dismissTick) {
         progress?.insights.orEmpty().filterNot { DismissedInsights.isHidden(context, it) }.take(3)
@@ -336,6 +343,14 @@ fun ProgressScreen(
                 BodyMapLegend(start = "Ready", end = "Recovering", levels = listOf(0f, RECOVERY_MID_LEVEL, 1f))
                 Spacer(modifier = Modifier.height(12.dp))
                 RecoveryLine(recovery = recovery, upNext = upNext, region = region, group = group)
+            }
+        }
+
+        // ---- This week: streak, sets per group vs usual, balance, gaps ----
+        if (stats != null && query.isBlank() && group == null && region == null) {
+            item {
+                SectionLabel("THIS WEEK")
+                ThisWeekCard(stats = stats, stalled = exercises.filter { it.stalledWeeks != null })
             }
         }
 
@@ -589,15 +604,24 @@ private fun ExerciseProgressRow(exercise: ProgressExerciseResponse, showE1rm: Bo
             .padding(start = 16.dp, end = 10.dp, top = 18.dp, bottom = 18.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = exercise.name,
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = AppTextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = exercise.name,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = AppTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            exercise.stalledWeeks?.let { weeks ->
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "No new best in $weeks weeks",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = AppAccent
+                )
+            }
+        }
         Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = AppTextMuted, modifier = Modifier.padding(start = 4.dp))
     }
 }
@@ -675,6 +699,111 @@ private fun InsightCard(insight: ProgressInsightResponse, onOpen: () -> Unit, on
         }
         androidx.compose.material3.IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
             Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = AppTextMuted, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+
+/**
+ * The "This week" card: the weekly-target streak, sets per muscle group this
+ * week against a usual week (a bar each, the usual week marked with a tick),
+ * then one line each for push vs pull, groups not trained lately and
+ * exercises that have stalled - only the lines that have something to say.
+ */
+@Composable
+private fun ThisWeekCard(stats: TrainingStats, stalled: List<ProgressExerciseResponse>) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(AppSurface)
+            .padding(16.dp)
+    ) {
+        // Streak headline.
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                text = "${stats.daysThisWeek}/${stats.target}",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = AppTextPrimary
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "days this week",
+                style = MaterialTheme.typography.bodyMedium,
+                color = AppTextSecondary,
+                modifier = Modifier.padding(bottom = 3.dp)
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            if (stats.streakWeeks > 0) {
+                Text(
+                    text = "${stats.streakWeeks} ${if (stats.streakWeeks == 1) "week" else "weeks"} on target",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppAccent,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+            }
+        }
+
+        // Sets per group: bar = this week, tick = usual week.
+        Spacer(modifier = Modifier.height(14.dp))
+        val scale = stats.weeks.maxOf { maxOf(it.thisWeek.toDouble(), it.usual ?: 0.0) }.coerceAtLeast(1.0)
+        stats.weeks.forEach { w ->
+            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(text = w.group, style = MaterialTheme.typography.labelMedium, color = AppTextSecondary, modifier = Modifier.width(72.dp))
+                Canvas(modifier = Modifier.weight(1f).height(10.dp)) {
+                    val r = androidx.compose.ui.geometry.CornerRadius(size.height / 2, size.height / 2)
+                    drawRoundRect(color = AppSurfaceVariant, cornerRadius = r)
+                    val filled = (w.thisWeek / scale).toFloat() * size.width
+                    if (filled > 0f) drawRoundRect(color = AppAccent, size = androidx.compose.ui.geometry.Size(filled.coerceAtLeast(size.height), size.height), cornerRadius = r)
+                    w.usual?.takeIf { it > 0.0 }?.let { u ->
+                        val x = (u / scale).toFloat() * size.width
+                        drawLine(color = AppTextPrimary, start = androidx.compose.ui.geometry.Offset(x, -2.dp.toPx()), end = androidx.compose.ui.geometry.Offset(x, size.height + 2.dp.toPx()), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                    }
+                }
+                Text(
+                    text = w.usual?.let { "${w.thisWeek} / ${Math.round(it)}" } ?: "${w.thisWeek}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = AppTextPrimary,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(56.dp)
+                )
+            }
+        }
+        if (stats.weeks.any { it.usual != null }) {
+            Text(
+                text = "Sets this week / a usual week (the white tick)",
+                style = MaterialTheme.typography.labelSmall,
+                color = AppTextMuted,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+
+        // Notes: balance, gaps, plateaus.
+        val notes = buildList {
+            val pp = stats.pushPull
+            when (pp.ahead) {
+                "PUSH" -> add("Push ${pp.push} vs pull ${pp.pull} sets in 4 weeks. Pulling is falling behind.")
+                "PULL" -> add("Pull ${pp.pull} vs push ${pp.push} sets in 4 weeks. Pushing is falling behind.")
+                else -> if (pp.push + pp.pull >= 12) add("Push ${pp.push} vs pull ${pp.pull} sets in 4 weeks. Nicely balanced.")
+            }
+            stats.skipped.forEach { add("${it.group}: not trained in ${it.days} days.") }
+            if (stalled.isNotEmpty()) {
+                val names = stalled.sortedByDescending { it.stalledWeeks }.take(3).joinToString(", ") { it.name }
+                add("Stuck lately: $names. No new best in 3+ weeks.")
+            }
+        }
+        if (notes.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            notes.forEach { note ->
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppTextSecondary,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
         }
     }
 }

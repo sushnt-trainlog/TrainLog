@@ -188,6 +188,27 @@ object AthleteProfile : Table("athlete_profile") {
 }
 
 /**
+ * One weigh-in: a person's bodyweight on one day. At most one per person per
+ * day (logging again the same day replaces it). The profile's current weight
+ * is always the latest of these - see syncProfileWeight() in App.kt. Dates are
+ * stored as ISO text ("2026-11-04"), the same way the profile's member_since
+ * is, so they sort correctly as plain text.
+ */
+object WeightEntries : Table("weight_entries") {
+    val id = integer("id").autoIncrement()
+    val userId = integer("user_id").references(Users.id)
+    val date = varchar("date", 10)
+    val weightKg = double("weight_kg")
+    val createdAt = datetime("created_at")
+
+    override val primaryKey = PrimaryKey(id)
+
+    init {
+        uniqueIndex("weight_entries_user_date", userId, date)
+    }
+}
+
+/**
  * Feedback sent from the app (Profile -> Send feedback). Each one is also
  * forwarded to the owner's Discord and/or Telegram when those are set up
  * (see forwardFeedback() in App.kt).
