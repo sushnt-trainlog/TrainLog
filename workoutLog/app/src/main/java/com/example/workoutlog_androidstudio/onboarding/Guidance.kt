@@ -138,6 +138,15 @@ object GuideStore {
         private set
     var checklistHidden by mutableStateOf(false)
         private set
+    /** The guided tour (AppTour.kt): offered once per account, and
+     *  [tourTaken] once someone has gone through it to the end. */
+    var tourOffered by mutableStateOf(true)
+        private set
+    var tourTaken by mutableStateOf(false)
+        private set
+    /** The tour is on screen now (not saved: closing the app ends it). */
+    var tourRunning by mutableStateOf(false)
+        private set
     private var doneSteps by mutableStateOf<Set<String>>(emptySet())
     private var seenTips by mutableStateOf<Set<String>>(emptySet())
 
@@ -165,6 +174,9 @@ object GuideStore {
             checklistHidden = false
             doneSteps = emptySet()
             seenTips = emptySet()
+            tourOffered = true
+            tourTaken = false
+            tourRunning = false
             return
         }
         val p = context.getSharedPreferences("guide_" + uid.filter { it.isLetterOrDigit() }, Context.MODE_PRIVATE)
@@ -190,6 +202,10 @@ object GuideStore {
         checklistHidden = p.getBoolean("checklist_hidden", false)
         doneSteps = p.getStringSet("done", emptySet()).orEmpty().toSet()
         seenTips = p.getStringSet("tips", emptySet()).orEmpty().toSet()
+        // Accounts from before the tour existed are offered it once too.
+        tourOffered = p.getBoolean("tour_offered", false)
+        tourTaken = p.getBoolean("tour_taken", false)
+        tourRunning = false
     }
 
     /** The welcome cards were read (or skipped): on to the personal details. */
@@ -208,8 +224,12 @@ object GuideStore {
         checklistHidden = false
         doneSteps = emptySet()
         seenTips = emptySet()
+        tourOffered = false
+        tourTaken = false
         prefs?.edit()
             ?.putBoolean("new_user", true)
+            ?.putBoolean("tour_offered", false)
+            ?.putBoolean("tour_taken", false)
             ?.putBoolean("welcome_pending", false)
             ?.putBoolean("intro_seen", false)
             ?.putBoolean("checklist_hidden", false)
@@ -227,6 +247,42 @@ object GuideStore {
         checklistHidden = true
         prefs?.edit()?.putBoolean("checklist_hidden", true)?.apply()
     }
+
+    /** The tour's offer sheet: signed in, not offered yet, nothing else
+     *  from the guide on screen. */
+    val showTourOffer: Boolean
+        get() = prefs != null && !tourOffered && !tourRunning && !welcomePending
+
+    /** "Show me around" (or Profile -> Replay the tour). */
+    fun startTour() {
+        markTourOffered()
+        tourRunning = true
+    }
+
+    /** "I'll explore on my own": not offered again (it's in Profile). */
+    fun declineTour() = markTourOffered()
+
+    /** The tour closed; [finished] = it was followed to the last step. Once
+     *  taken, the one-time tips are not needed and the checklist keeps only
+     *  the steps the tour can't do for you. */
+    fun endTour(finished: Boolean) {
+        tourRunning = false
+        if (finished && !tourTaken) {
+            tourTaken = true
+            prefs?.edit()?.putBoolean("tour_taken", true)?.apply()
+        }
+    }
+
+    private fun markTourOffered() {
+        if (tourOffered) return
+        tourOffered = true
+        prefs?.edit()?.putBoolean("tour_offered", true)?.apply()
+    }
+
+    /** The checklist's steps: after the tour, only the ones that need your
+     *  own data (the rest were shown in the tour). */
+    val checklistSteps: List<GuideStep>
+        get() = if (tourTaken) listOf(GuideStep.FIRST_WORKOUT, GuideStep.SET_SPLIT) else GuideStep.values().toList()
 
     fun markDone(step: GuideStep) {
         if (!isNewUser || step.name in doneSteps) return
@@ -248,7 +304,7 @@ object GuideStore {
 
     /** Every step done: the checklist is finished and never comes back. */
     private fun finishIfAllDone() {
-        if (!checklistHidden && GuideStep.values().all { it.name in doneSteps }) hideChecklist()
+        if (!checklistHidden && checklistSteps.all { it.name in doneSteps }) hideChecklist()
     }
 
     /** Done if it was done by hand, or the app's state already shows it. */
@@ -262,9 +318,10 @@ object GuideStore {
      *  are done never flash up as not done. */
     val showChecklist: Boolean
         get() = isNewUser && !checklistHidden && AppDataCache.workoutSummaries != null &&
-            !GuideStep.values().all { isDone(it) }
+            !tourRunning && !checklistSteps.all { isDone(it) }
 
-    fun shouldShowTip(tip: GuideTip): Boolean = isNewUser && !welcomePending && tip.name !in seenTips
+    fun shouldShowTip(tip: GuideTip): Boolean =
+        isNewUser && !welcomePending && tourOffered && !tourRunning && !tourTaken && tip.name !in seenTips
 
     fun markTipSeen(tip: GuideTip) {
         if (tip.name in seenTips) return
@@ -608,7 +665,7 @@ private fun WelcomeBodyArt() {
 
 @Composable
 fun GettingStartedCard(onOpen: (GuideStep) -> Unit, modifier: Modifier = Modifier) {
-    val steps = GuideStep.values().toList()
+    val steps = GuideStore.checklistSteps
     val done = steps.count { GuideStore.isDone(it) }
     Column(
         modifier = modifier
@@ -618,7 +675,7 @@ fun GettingStartedCard(onOpen: (GuideStep) -> Unit, modifier: Modifier = Modifie
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "Getting started",
+                text = if (GuideStore.tourTaken) "Your turn" else "Getting started",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = AppTextPrimary,

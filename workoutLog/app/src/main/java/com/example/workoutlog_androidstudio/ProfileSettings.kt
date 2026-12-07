@@ -176,6 +176,13 @@ fun ProfileSettingsSections(
     // ---- About ----
     SettingsLabel("ABOUT")
     SettingsGroup {
+        SettingsRow(
+            glyph = SettingsGlyphKind.SPARK,
+            title = "Replay the tour",
+            subtitle = "A 2-minute walk through the app",
+            onClick = { com.example.workoutlog_androidstudio.onboarding.GuideStore.startTour() }
+        )
+        SettingsDivider()
         SettingsRow(glyph = SettingsGlyphKind.CHAT, title = "Send feedback", onClick = { showFeedback = true })
         SettingsDivider()
         SettingsRow(glyph = SettingsGlyphKind.DOC, title = "Privacy policy", onClick = { openUrl(context, PRIVACY_URL) })

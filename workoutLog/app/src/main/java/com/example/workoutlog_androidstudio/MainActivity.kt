@@ -76,12 +76,14 @@ import com.example.workoutlog_androidstudio.auth.AuthManager
 import com.example.workoutlog_androidstudio.auth.LoginScreen
 import com.example.workoutlog_androidstudio.auth.VerifyEmailScreen
 import com.example.workoutlog_androidstudio.home.HomeScreen
+import com.example.workoutlog_androidstudio.onboarding.AppTour
 import com.example.workoutlog_androidstudio.onboarding.GuideStep
 import com.example.workoutlog_androidstudio.onboarding.GuideStore
 import com.example.workoutlog_androidstudio.onboarding.GuideTip
 import com.example.workoutlog_androidstudio.onboarding.GuideTipOverlay
 import com.example.workoutlog_androidstudio.onboarding.OnboardingScreen
 import com.example.workoutlog_androidstudio.onboarding.StartupStatus
+import com.example.workoutlog_androidstudio.onboarding.TourOfferSheet
 import com.example.workoutlog_androidstudio.onboarding.WelcomeCards
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -711,6 +713,19 @@ class MainActivity : ComponentActivity() {
                     GuideTipOverlay(activeTip)
                     if (GuideStore.welcomePending) {
                         WelcomeCards(onDone = { GuideStore.finishWelcome() })
+                    }
+
+                    // ---- The guided tour: offered once on Home, replayable from Profile ----
+                    if (GuideStore.tourRunning) {
+                        AppTour(onClose = { finished, startWorkout ->
+                            GuideStore.endTour(finished)
+                            if (startWorkout) startEmptyWorkout()
+                        })
+                    } else if (
+                        GuideStore.showTourOffer && ActiveWorkoutState.workout == null &&
+                        screenStack.isEmpty() && selectedTab == MainTab.HOME
+                    ) {
+                        TourOfferSheet(onStart = { GuideStore.startTour() }, onDecline = { GuideStore.declineTour() })
                     }
                 }
             }

@@ -264,17 +264,19 @@ fun HealthBarChart(
         ticks = ticks,
         axisMin = 0f,
         axisMax = axisMax,
-        centerOffsetDays = (bucketDays - 1) / 2f,
+        bucketDays = bucketDays,
         selectedIndex = selectedIndex,
         onSelect = onSelect,
         height = height,
         modifier = modifier
     ) { geo ->
-        val slot = geo.dayWidth * bucketDays
-        val barW = (slot * 0.62f).coerceIn(2.dp.toPx(), 22.dp.toPx())
-        val radius = CornerRadius(minOf(barW / 2f, 6.dp.toPx()))
         points.forEachIndexed { i, p ->
-            val x = geo.xOf(i)
+            // Width from the part of the bucket inside the window, so a
+            // half-shown month gets a bar that stays inside the chart.
+            val slot = geo.dayWidth * geo.spanDays(i)
+            val barW = (slot * 0.62f).coerceIn(2.dp.toPx(), 22.dp.toPx())
+            val radius = CornerRadius(minOf(barW / 2f, 6.dp.toPx()))
+            val x = geo.xOf(i).coerceIn(barW / 2f, geo.plotRight - barW / 2f)
             val top = geo.yOf(p.value * progress.value)
             val h = (geo.chartBottom - top).coerceAtLeast(if (p.value > 0f) 2.dp.toPx() else 0f)
             val dim = selectedIndex != null && selectedIndex != i
@@ -334,7 +336,7 @@ fun HealthLineChart(
         ticks = ticks,
         axisMin = ticks.first(),
         axisMax = ticks.last(),
-        centerOffsetDays = 0f,
+        bucketDays = 1,
         selectedIndex = selectedIndex,
         onSelect = onSelect,
         height = height,
@@ -422,11 +424,14 @@ class ChartGeometry(
     val dayWidth: Float,
     private val xOfDateFn: (LocalDate) -> Float,
     private val yOfFn: (Float) -> Float,
-    private val pointX: List<Float>
+    private val pointX: List<Float>,
+    private val pointSpan: List<Long>
 ) {
     fun xOfDate(d: LocalDate): Float = xOfDateFn(d)
     fun yOf(v: Float): Float = yOfFn(v)
     fun xOf(index: Int): Float = pointX[index]
+    /** Days of this point's bucket that fall inside the window. */
+    fun spanDays(index: Int): Long = pointSpan[index]
 }
 
 @Composable
@@ -436,7 +441,7 @@ private fun ChartFrame(
     ticks: List<Float>,
     axisMin: Float,
     axisMax: Float,
-    centerOffsetDays: Float,
+    bucketDays: Int,
     selectedIndex: Int?,
     onSelect: (Int?) -> Unit,
     height: Dp,
@@ -450,13 +455,24 @@ private fun ChartFrame(
     val currentOnSelect by rememberUpdatedState(onSelect)
     val xTicks = remember(window) { periodTicks(window) }
 
+    // Each point's bucket clipped to the window: a month bar whose month
+    // started before the window (or ends after today) only covers the
+    // visible days, and sits in the middle of them.
+    val visible: List<Pair<Long, Long>> = remember(points, window, bucketDays) {
+        points.map { p ->
+            val s = if (p.date.isBefore(window.start)) window.start else p.date
+            val endRaw = chartBucketEnd(p.date, bucketDays)
+            val e = if (endRaw.isAfter(window.end)) window.end else endRaw
+            val first = ChronoUnit.DAYS.between(window.start, s)
+            first to (ChronoUnit.DAYS.between(window.start, e) - first + 1).coerceAtLeast(1L)
+        }
+    }
+
     // Same maths as the drawing, for hit-testing.
     fun pointXs(width: Float, gutter: Float, inset: Float): List<Float> {
         val plotW = width - gutter - inset * 2
         val dayW = plotW / window.days.toFloat()
-        return points.map { p ->
-            inset + (ChronoUnit.DAYS.between(window.start, p.date) + 0.5f + centerOffsetDays) * dayW
-        }
+        return visible.map { (first, span) -> inset + (first + span / 2f) * dayW }
     }
 
     Canvas(
@@ -544,7 +560,7 @@ private fun ChartFrame(
         }
 
         val xs = pointXs(size.width, gutter, inset)
-        val geo = ChartGeometry(plotRight, chartBottom, dayW, { xOfDate(it) }, { yOf(it) }, xs)
+        val geo = ChartGeometry(plotRight, chartBottom, dayW, { xOfDate(it) }, { yOf(it) }, xs, visible.map { it.second })
 
         // Guide line behind the selected point.
         selectedIndex?.let { i ->
@@ -695,6 +711,13 @@ fun chartWindowCaption(start: LocalDate, end: LocalDate): String {
         else -> start.dayOfMonth.toString()
     }
     return "$left – ${end.format(DateTimeFormatter.ofPattern("d MMM yyyy"))}"
+}
+
+/** Last day of the bucket that starts on [start]. */
+fun chartBucketEnd(start: LocalDate, bucketDays: Int): LocalDate = when {
+    bucketDays >= 28 -> start.withDayOfMonth(start.lengthOfMonth())
+    bucketDays >= 7 -> start.plusDays(6)
+    else -> start
 }
 
 /** Start of the bucket that holds [date]: the day, the Monday of its week,
