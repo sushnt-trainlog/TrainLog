@@ -87,6 +87,10 @@ import com.example.workoutlog_androidstudio.onboarding.GuideTipOverlay
 import com.example.workoutlog_androidstudio.onboarding.OnboardingScreen
 import com.example.workoutlog_androidstudio.onboarding.StartupStatus
 import com.example.workoutlog_androidstudio.onboarding.TourOfferSheet
+import com.example.workoutlog_androidstudio.onboarding.TourDoneSheet
+import com.example.workoutlog_androidstudio.onboarding.TourHost
+import com.example.workoutlog_androidstudio.onboarding.TourLayer
+import com.example.workoutlog_androidstudio.onboarding.TourStep
 import com.example.workoutlog_androidstudio.onboarding.WelcomeCards
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -434,6 +438,28 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // The guided tour starts on Home (from the offer sheet or
+                // Profile -> Replay the tour). It logs a workout, so not
+                // while one is already going.
+                LaunchedEffect(GuideStore.tourRunning) {
+                    if (!GuideStore.tourRunning) return@LaunchedEffect
+                    if (ActiveWorkoutState.workout != null) {
+                        GuideStore.endTour(false)
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "Finish your workout first, then replay the tour.",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        clearStack()
+                        selectedTab = MainTab.HOME
+                        AppTour.begin()
+                    }
+                }
+                LaunchedEffect(ActiveWorkoutState.workout != null) {
+                    if (ActiveWorkoutState.workout != null) AppTour.done(TourStep.START)
+                }
+
                 Box(modifier = Modifier.fillMaxSize().background(AppBackground)) {
                     // All three tabs are always in the composition, just
                     // shifted off to the side when not selected (via
@@ -655,7 +681,10 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             Screen.Calendar -> {
-                                LaunchedEffect(Unit) { GuideStore.markDone(GuideStep.OPEN_CALENDAR) }
+                                LaunchedEffect(Unit) {
+                                    GuideStore.markDone(GuideStep.OPEN_CALENDAR)
+                                    AppTour.done(TourStep.CALENDAR)
+                                }
                                 WorkoutCalendarScreen(
                                     onBack = { pop() },
                                     onOpenWorkout = { tapped -> push(Screen.WorkoutDetail(tapped)) },
@@ -727,6 +756,7 @@ class MainActivity : ComponentActivity() {
                                     // server too (best effort).
                                     val discardedId = workout.id
                                     endActiveWorkout()
+                                    AppTour.workoutDiscarded()
                                     coroutineScope.launch {
                                         try {
                                             // A phone-made workout never reached the server.
@@ -742,6 +772,7 @@ class MainActivity : ComponentActivity() {
                                     // just closes the screen.
                                     Log.d("EndWorkout", "Ended workout ${workout.id}: $notes")
                                     val pastLabel = ActiveWorkoutState.pastDateLabel
+                                    AppTour.workoutLogged(workout.id, workout.workoutName)
                                     endActiveWorkout()
                                     if (pastLabel == null) {
                                         // Trained today - no gym reminder needed today.
@@ -827,10 +858,19 @@ class MainActivity : ComponentActivity() {
 
                     // ---- The guided tour: offered once on Home, replayable from Profile ----
                     if (GuideStore.tourRunning) {
-                        AppTour(onClose = { finished, startWorkout ->
-                            GuideStore.endTour(finished)
-                            if (startWorkout) startEmptyWorkout()
+                        // Steps moved on with Next take you to the next screen.
+                        TourLayer(TourHost.MAIN, onNext = { step ->
+                            when (step) {
+                                TourStep.CALENDAR_DAY -> {
+                                    clearStack()
+                                    selectedTab = MainTab.PROGRESS
+                                }
+                                TourStep.RECOVERY -> selectedTab = MainTab.WORKOUTS
+                                else -> Unit
+                            }
+                            AppTour.done(step)
                         })
+                        if (AppTour.step == null) TourDoneSheet(onClose = { selectedTab = MainTab.HOME })
                     } else if (
                         GuideStore.showTourOffer && ActiveWorkoutState.workout == null &&
                         screenStack.isEmpty() && selectedTab == MainTab.HOME

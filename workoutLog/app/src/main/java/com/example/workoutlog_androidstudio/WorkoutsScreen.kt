@@ -57,6 +57,8 @@ import com.example.workoutlog_androidstudio.api.NewWorkoutTemplateRequest
 import com.example.workoutlog_androidstudio.api.WorkoutTemplateSummaryResponse
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.example.workoutlog_androidstudio.onboarding.TourTarget
+import com.example.workoutlog_androidstudio.onboarding.tourTarget
 
 private val ALL_CATEGORIES = listOf("Strength Training", "Calisthenics", "Cardio", "Mobility/Flexibility")
 
@@ -143,6 +145,7 @@ fun WorkoutsScreen(
                     )
                     Row(
                         modifier = Modifier
+                            .tourTarget(TourTarget.NEW_ROUTINE)
                             .clip(RoundedCornerShape(50))
                             .background(AppAccent, RoundedCornerShape(50))
                             .clickable { showCreateDialog = true }

@@ -52,6 +52,8 @@ import com.example.workoutlog_androidstudio.onboarding.guideTarget
 import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
+import com.example.workoutlog_androidstudio.onboarding.TourTarget
+import com.example.workoutlog_androidstudio.onboarding.tourTarget
 
 @Composable
 fun WorkoutCalendarScreen(
@@ -204,14 +206,16 @@ fun WorkoutCalendarScreen(
                 }
                 Spacer(modifier = Modifier.height(20.dp))
 
-                CalendarMonthGrid(
-                    monthAnchor = displayedMonth,
-                    workoutDates = workoutDatesInMonth,
-                    missedDates = missedDates,
-                    selectedDate = selectedDate,
-                    today = today,
-                    onSelectDate = { selectedDate = it }
-                )
+                Box(modifier = Modifier.tourTarget(TourTarget.CALENDAR_GRID)) {
+                    CalendarMonthGrid(
+                        monthAnchor = displayedMonth,
+                        workoutDates = workoutDatesInMonth,
+                        missedDates = missedDates,
+                        selectedDate = selectedDate,
+                        today = today,
+                        onSelectDate = { selectedDate = it }
+                    )
+                }
                 Spacer(modifier = Modifier.height(28.dp))
 
                 Text(

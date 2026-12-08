@@ -69,6 +69,8 @@ import com.example.workoutlog_androidstudio.onboarding.GuideStore
 import com.example.workoutlog_androidstudio.onboarding.GuideTip
 import com.example.workoutlog_androidstudio.onboarding.TeachingEmptyState
 import com.example.workoutlog_androidstudio.onboarding.guideTarget
+import com.example.workoutlog_androidstudio.onboarding.TourTarget
+import com.example.workoutlog_androidstudio.onboarding.tourTarget
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -495,6 +497,7 @@ private fun QuickStartCard(
             onClick = onStartEmptyWorkout,
             enabled = !workoutAlreadyActive,
             modifier = Modifier
+                .tourTarget(TourTarget.START_WORKOUT)
                 .fillMaxWidth()
                 .height(52.dp),
             shape = RoundedCornerShape(14.dp),
@@ -719,6 +722,7 @@ private fun ConsistencyHeatmap(workouts: List<com.example.workoutlog_androidstud
             )
             Row(
                 modifier = Modifier
+                    .tourTarget(TourTarget.CALENDAR_LINK)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(onClickLabel = "Open workout calendar", onClick = onOpenCalendar)
                     .padding(horizontal = 6.dp, vertical = 4.dp),

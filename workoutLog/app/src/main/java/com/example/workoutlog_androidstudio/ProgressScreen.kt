@@ -58,6 +58,8 @@ import com.example.workoutlog_androidstudio.onboarding.GuideStore
 import com.example.workoutlog_androidstudio.onboarding.GuideTip
 import com.example.workoutlog_androidstudio.onboarding.TeachingEmptyState
 import com.example.workoutlog_androidstudio.onboarding.guideTarget
+import com.example.workoutlog_androidstudio.onboarding.TourTarget
+import com.example.workoutlog_androidstudio.onboarding.tourTarget
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -329,7 +331,7 @@ fun ProgressScreen(
                     level = recoveryLevel,
                     outlined = region?.let { setOf(it) } ?: regionsInGroup(group),
                     fillWidth = true,
-                    modifier = Modifier.guideTarget(GuideTip.PROGRESS),
+                    modifier = Modifier.guideTarget(GuideTip.PROGRESS).tourTarget(TourTarget.RECOVERY_MAP),
                     // 1st tap: just that muscle. 2nd tap on it: its whole
                     // group. A tap inside the selected group: clear.
                     onTap = { tapped ->

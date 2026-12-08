@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
+import com.example.workoutlog_androidstudio.onboarding.TourHost
+import com.example.workoutlog_androidstudio.onboarding.TourLayer
 import kotlinx.coroutines.launch
 
 @Composable
@@ -152,6 +154,8 @@ fun AppBottomSheet(
                     content()
                 }
             }
+            // The guided tour's highlight, when it points into this sheet.
+            TourLayer(TourHost.SHEET)
         }
     }
 }
@@ -262,6 +266,8 @@ fun AppCenterPopup(
                     popupScope.content()
                 }
             }
+            // The guided tour's highlight, when it points into this popup.
+            TourLayer(TourHost.POPUP)
         }
     }
 }

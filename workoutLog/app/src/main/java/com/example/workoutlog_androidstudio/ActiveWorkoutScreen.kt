@@ -85,6 +85,13 @@ import com.example.workoutlog_androidstudio.api.UpdateWorkoutRequest
 import com.example.workoutlog_androidstudio.api.WorkoutResponse
 import com.example.workoutlog_androidstudio.onboarding.GuideTip
 import com.example.workoutlog_androidstudio.onboarding.guideTarget
+import com.example.workoutlog_androidstudio.onboarding.AppTour
+import com.example.workoutlog_androidstudio.onboarding.TourStep
+import com.example.workoutlog_androidstudio.onboarding.TourTarget
+import com.example.workoutlog_androidstudio.onboarding.tourTarget
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalFocusManager
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
@@ -132,6 +139,24 @@ fun ActiveWorkoutScreen(
     var showDiscardConfirm by remember { mutableStateOf(false) }
     var showSavePast by remember { mutableStateOf(false) }
     var showEndConfirm by remember { mutableStateOf(false) }
+
+    // The guided tour's "Type your set" step moves on once the first set
+    // has its numbers (a moment after the last digit, so "12" isn't cut
+    // off at "1"), and the keyboard goes away so End Workout shows.
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(Unit) {
+        snapshotFlow {
+            AppTour.isOn(TourStep.LOG_SET) && ActiveWorkoutState.exercises.firstOrNull()?.let { e ->
+                e.sets.firstOrNull()?.let { s -> s.reps.toIntOrNull() != null && (e.isBodyweight || s.kg.isNotBlank()) }
+            } == true
+        }.collectLatest { ready ->
+            if (ready) {
+                delay(1200)
+                focusManager.clearFocus(force = true)
+                AppTour.done(TourStep.LOG_SET)
+            }
+        }
+    }
 
     var showCustomExerciseDialog by remember { mutableStateOf(false) }
     var customExercisePrefillName by remember { mutableStateOf("") }
@@ -551,7 +576,12 @@ fun ActiveWorkoutScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
             item {
-                AddExerciseButton(onClick = { showAddExerciseDialog = true })
+                Box(modifier = Modifier.tourTarget(TourTarget.ADD_EXERCISE)) {
+                    AddExerciseButton(onClick = {
+                        showAddExerciseDialog = true
+                        AppTour.done(TourStep.ADD_EXERCISE)
+                    })
+                }
             }
             if (exercises.size >= 2) {
                 item {
@@ -710,9 +740,16 @@ fun ActiveWorkoutScreen(
             )
         }
         if (!keyboardOpen) Button(
-            onClick = { if (ActiveWorkoutState.isPast) showSavePast = true else showEndConfirm = true },
+            onClick = {
+                if (ActiveWorkoutState.isPast) showSavePast = true
+                else {
+                    showEndConfirm = true
+                    AppTour.done(TourStep.END)
+                }
+            },
             enabled = !isEndingWorkout,
             modifier = Modifier
+                .tourTarget(TourTarget.END_WORKOUT)
                 .fillMaxWidth()
                 .padding(20.dp)
                 .height(56.dp),
@@ -873,7 +910,12 @@ private fun ExerciseCard(
             // New users: the tip about grey numbers points at the first such row.
             val tipHere = ghost != null && rowIndex == 0 &&
                 ActiveWorkoutState.exercises.firstOrNull { e -> e.sets.isNotEmpty() }?.exerciseId == exercise.exerciseId
-            Box(modifier = if (tipHere) Modifier.guideTarget(GuideTip.EXERCISE_CARD) else Modifier) {
+            // The guided tour's "Type your set" points at the first set.
+            val tourHere = rowIndex == 0 && ActiveWorkoutState.exercises.firstOrNull()?.exerciseId == exercise.exerciseId
+            Box(
+                modifier = (if (tipHere) Modifier.guideTarget(GuideTip.EXERCISE_CARD) else Modifier)
+                    .then(if (tourHere) Modifier.tourTarget(TourTarget.FIRST_SET) else Modifier)
+            ) {
                 SwipeToDeleteSetRow(
                     set = set,
                     label = labels[rowIndex],
@@ -1503,6 +1545,7 @@ private fun EndWorkoutPopup(
     AppCenterPopup(onDismissRequest = onKeepGoing) {
         Column(
             modifier = Modifier
+                .tourTarget(TourTarget.END_POPUP)
                 .width(300.dp)
                 .background(AppSurface, RoundedCornerShape(20.dp))
                 .padding(20.dp)

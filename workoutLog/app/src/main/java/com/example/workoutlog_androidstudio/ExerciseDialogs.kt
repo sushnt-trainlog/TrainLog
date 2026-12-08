@@ -46,6 +46,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.workoutlog_androidstudio.api.ExerciseResponse
+import com.example.workoutlog_androidstudio.onboarding.AppTour
+import com.example.workoutlog_androidstudio.onboarding.TourStep
+import com.example.workoutlog_androidstudio.onboarding.TourTarget
+import com.example.workoutlog_androidstudio.onboarding.tourTarget
+import kotlinx.coroutines.delay
 
 /**
  * The "Add Exercise" sheet.
@@ -92,6 +97,17 @@ fun AddExerciseDialog(
         }
     }
     val pickedIds = picked.map { it.id }.toSet()
+    // In the tour, ticking the first exercise is enough: a moment later
+    // it's added for them, as if they'd tapped "Add 1 exercise".
+    LaunchedEffect(picked.size) {
+        if (picked.size == 1 && AppTour.isOn(TourStep.PICK)) {
+            delay(450)
+            if (picked.size == 1 && AppTour.isOn(TourStep.PICK)) {
+                AppTour.done(TourStep.PICK)
+                onAddMany(picked.toList())
+            }
+        }
+    }
     val togglePick: (ExerciseResponse) -> Unit = { exercise ->
         val at = picked.indexOfFirst { it.id == exercise.id }
         if (at >= 0) picked.removeAt(at) else picked.add(exercise)
@@ -158,7 +174,7 @@ fun AddExerciseDialog(
                 }
             }
             else -> {
-                LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 420.dp).tourTarget(TourTarget.EXERCISE_LIST)) {
                     if (!searching && dayChips.isNotEmpty()) {
                         item(key = "dayChips") {
                             Column(modifier = Modifier.padding(bottom = 8.dp)) {
