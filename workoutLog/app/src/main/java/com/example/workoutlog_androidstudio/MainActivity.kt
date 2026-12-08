@@ -58,6 +58,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,6 +111,53 @@ private sealed class Screen {
     data class ExerciseHistory(val exerciseId: Int, val exerciseName: String) : Screen()
     object TrainingPlan : Screen()
     object AccountDetails : Screen()
+
+    /** A short text form of this screen (ids only, never whole objects), so
+     *  the open screens can be saved when Android recreates the activity
+     *  (dark mode, language, font size, or the app killed in the
+     *  background) and brought back afterwards. */
+    fun encode(): String = when (this) {
+        Calendar -> "calendar"
+        Targets -> "targets"
+        Weight -> "weight"
+        AllWorkouts -> "all_workouts"
+        TrainingPlan -> "training_plan"
+        AccountDetails -> "account_details"
+        is WorkoutDetail -> "workout:${workout.id}"
+        is TemplateDetail -> "template:${template.id}"
+        is ExerciseHistory -> "history:$exerciseId:$exerciseName"
+    }
+
+    companion object {
+        /** The reverse of [encode], looking workouts and templates back up in
+         *  the saved copies. Null when the thing it pointed at is gone (e.g.
+         *  that workout was deleted), so that screen is just left out. */
+        fun decode(text: String): Screen? {
+            val parts = text.split(":", limit = 3)
+            return when (parts[0]) {
+                "calendar" -> Calendar
+                "targets" -> Targets
+                "weight" -> Weight
+                "all_workouts" -> AllWorkouts
+                "training_plan" -> TrainingPlan
+                "account_details" -> AccountDetails
+                "workout" -> parts.getOrNull(1)?.toIntOrNull()?.let { id ->
+                    AppDataCache.workoutSummaries?.firstOrNull { it.id == id }?.let { WorkoutDetail(it) }
+                }
+                "template" -> parts.getOrNull(1)?.toIntOrNull()?.let { id ->
+                    AppDataCache.templates?.firstOrNull { it.id == id }?.let { TemplateDetail(it) }
+                }
+                "history" -> parts.getOrNull(1)?.toIntOrNull()?.let { id -> ExerciseHistory(id, parts.getOrNull(2).orEmpty()) }
+                else -> null
+            }
+        }
+
+        /** Saves the whole back stack as a list of [encode]d strings. */
+        val StackSaver = listSaver<List<Screen>, String>(
+            save = { stack -> stack.map { it.encode() } },
+            restore = { saved -> saved.mapNotNull { decode(it) } }
+        )
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -258,14 +308,29 @@ class MainActivity : ComponentActivity() {
                 // chevron) reveals whichever one was under it, exactly like a
                 // real navigation stack. Empty means none of these are open, so
                 // the tab view underneath shows through on its own.
-                var screenStack by remember { mutableStateOf<List<Screen>>(emptyList()) }
+                // Saved (as ids) so a recreated activity - dark mode, language,
+                // font size, or Android killing the app in the background -
+                // reopens the same screens instead of dropping back to Home.
+                var screenStack by rememberSaveable(stateSaver = Screen.StackSaver) { mutableStateOf<List<Screen>>(emptyList()) }
+                // Keeps each open screen's own saved state (calendar month,
+                // list scroll, half-typed edits) while another screen is on
+                // top of it, so going back returns to it exactly as it was.
+                val screenStates = rememberSaveableStateHolder()
+                fun stackKey(depth: Int, screen: Screen) = "$depth|${screen.encode()}"
                 fun push(screen: Screen) { screenStack = screenStack + screen }
-                fun pop() { screenStack = screenStack.dropLast(1) }
+                fun pop() {
+                    screenStack.lastOrNull()?.let { screenStates.removeState(stackKey(screenStack.size, it)) }
+                    screenStack = screenStack.dropLast(1)
+                }
+                fun clearStack() {
+                    screenStack.forEachIndexed { i, screen -> screenStates.removeState(stackKey(i + 1, screen)) }
+                    screenStack = emptyList()
+                }
                 // Which bottom-nav tab is showing. All three tab screens stay
                 // composed at all times (see the Box below) - only this flag
                 // changes - so switching tabs never tears down and re-fetches any
                 // of their data the way flipping an if/else branch used to.
-                var selectedTab by remember { mutableStateOf(MainTab.HOME) }
+                var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
                 val coroutineScope = rememberCoroutineScope()
 
                 // Starts today's planned workout (from Home's "Today" button or a
@@ -284,7 +349,7 @@ class MainActivity : ComponentActivity() {
                         val template = templateId?.let { id -> runCatching { AppDataCache.loadTemplateDetail(id) }.getOrNull() }
                         val started = startWorkoutAnywhere(template?.name ?: plannedWorkoutName(label))
                         pendingPrefillExercises = template?.exercises ?: emptyList()
-                        screenStack = emptyList()
+                        clearStack()
                         ActiveWorkoutState.start(started)
                     } catch (e: Exception) {
                         Log.e("StartWorkout", "Failed to start planned workout", e)
@@ -323,7 +388,7 @@ class MainActivity : ComponentActivity() {
                         val name = template?.name ?: day?.let { plannedWorkoutName(it) } ?: DEFAULT_WORKOUT_NAME
                         val started = startWorkoutAnywhere(name)
                         pendingPrefillExercises = template?.exercises ?: emptyList()
-                        screenStack = emptyList()
+                        clearStack()
                         ActiveWorkoutState.startPast(started, startMillis, minutes)
                     } catch (e: Exception) {
                         Log.e("PastWorkout", "Couldn't start a past workout", e)
@@ -481,7 +546,8 @@ class MainActivity : ComponentActivity() {
 
                     FloatingTabBar(
                         selectedTab = selectedTab,
-                        onSelectTab = { selectedTab = it },
+                        // Tapping the tab you're on scrolls it back to the top.
+                        onSelectTab = { tab -> if (tab == selectedTab) TabReselect.reselect(tab.ordinal) else selectedTab = tab },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .navigationBarsPadding()
@@ -518,14 +584,37 @@ class MainActivity : ComponentActivity() {
                         },
                         label = "chevronScreens"
                     ) { stack ->
-                        when (val top = stack.lastOrNull()) {
+                        val topScreen = stack.lastOrNull()
+                        if (topScreen != null) screenStates.SaveableStateProvider(stackKey(stack.size, topScreen)) {
+                        when (val top = topScreen) {
                             is Screen.WorkoutDetail -> {
                                 LaunchedEffect(Unit) { GuideStore.markDone(GuideStep.SEE_BODY_MAP) }
                                 WorkoutDetailScreen(
                                     workout = top.workout,
+                                    // Names where back goes, e.g. "Calendar".
+                                    backLabel = when (stack.getOrNull(stack.size - 2)) {
+                                        Screen.Calendar -> "Calendar"
+                                        Screen.AllWorkouts -> "All workouts"
+                                        is Screen.ExerciseHistory -> "Exercise"
+                                        else -> "Home"
+                                    },
                                     onBack = { pop() },
                                     onOpenExerciseHistory = { exerciseId, exerciseName ->
                                         push(Screen.ExerciseHistory(exerciseId, exerciseName))
+                                    },
+                                    onRepeatWorkout = { name, exercises ->
+                                        coroutineScope.launch {
+                                            // One workout at a time (the button is off while one runs).
+                                            if (ActiveWorkoutState.workout != null) return@launch
+                                            try {
+                                                val started = startWorkoutAnywhere(name)
+                                                pendingPrefillExercises = exercises
+                                                clearStack()
+                                                ActiveWorkoutState.start(started)
+                                            } catch (e: Exception) {
+                                                Log.e("StartWorkout", "Failed to repeat workout", e)
+                                            }
+                                        }
                                     }
                                 )
                             }
@@ -533,7 +622,11 @@ class MainActivity : ComponentActivity() {
                                 ExerciseHistoryScreen(
                                     exerciseId = top.exerciseId,
                                     exerciseName = top.exerciseName,
-                                    onBack = { pop() }
+                                    onBack = { pop() },
+                                    onOpenWorkout = { workoutId ->
+                                        AppDataCache.workoutSummaries?.firstOrNull { it.id == workoutId }
+                                            ?.let { push(Screen.WorkoutDetail(it)) }
+                                    }
                                 )
                             }
                             is Screen.TemplateDetail -> {
@@ -552,7 +645,7 @@ class MainActivity : ComponentActivity() {
                                                 // Starting a workout leaves this whole chevron
                                                 // stack behind, not just its top entry - when the
                                                 // workout ends you land back on the tab view.
-                                                screenStack = emptyList()
+                                                clearStack()
                                                 ActiveWorkoutState.start(started)
                                             } catch (e: Exception) {
                                                 Log.e("StartWorkout", "Failed to start workout from template", e)
@@ -588,6 +681,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             null -> Unit
+                        }
                         }
                     }
 
@@ -697,6 +791,22 @@ class MainActivity : ComponentActivity() {
                         message = pastSavedMessage.orEmpty(),
                         tint = AppAccent,
                         aboveTabBar = true
+                    )
+                    // "Push day" deleted - from Home, All Workouts or the workout
+                    // page (which has closed by then), so it's drawn here.
+                    LaunchedEffect(WorkoutDeletion.toastTick) {
+                        if (WorkoutDeletion.toastMessage != null) {
+                            kotlinx.coroutines.delay(2800)
+                            WorkoutDeletion.dismissToast()
+                        }
+                    }
+                    var lastDeleteMessage by remember { mutableStateOf("") }
+                    WorkoutDeletion.toastMessage?.let { lastDeleteMessage = it }
+                    DeletedToast(
+                        visible = WorkoutDeletion.toastMessage != null,
+                        message = lastDeleteMessage,
+                        tint = if (WorkoutDeletion.toastIsError) AppDanger else AppSuccess,
+                        aboveTabBar = screenStack.isEmpty()
                     )
 
                     // ---- New users: one-time tips, then (on top) the welcome cards ----

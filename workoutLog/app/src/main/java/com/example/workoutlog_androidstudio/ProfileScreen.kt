@@ -262,6 +262,7 @@ fun ProfileScreen(
             profile != null -> {
                 val current = profile!!
                 LazyColumn(
+                    state = rememberTabListState(3),
                     modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
 
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 12.dp, bottom = 110.dp)

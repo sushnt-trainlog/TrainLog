@@ -36,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -178,11 +179,11 @@ fun ProgressScreen(
 ) {
     var progress by remember { mutableStateOf<ProgressResponse?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var query by remember { mutableStateOf("") }
-    var group by remember { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var group by rememberSaveable { mutableStateOf<String?>(null) }
     // One muscle tapped on the body map ("Upper chest") - narrower than a group.
-    var region by remember { mutableStateOf<BodyRegion?>(null) }
-    var sort by remember { mutableStateOf(ExerciseSort.MOST_USED) }
+    var region by rememberSaveable { mutableStateOf<BodyRegion?>(null) }
+    var sort by rememberSaveable { mutableStateOf(ExerciseSort.MOST_USED) }
     val context = androidx.compose.ui.platform.LocalContext.current
     var dismissTick by remember { mutableStateOf(0) }
 
@@ -235,6 +236,7 @@ fun ProgressScreen(
     }
 
     LazyColumn(
+        state = rememberTabListState(2),
         modifier = modifier
             .fillMaxSize()
             .background(AppBackground)

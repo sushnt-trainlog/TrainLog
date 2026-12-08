@@ -98,6 +98,9 @@ fun WorkoutsScreen(
     }
 
     LaunchedEffect(Unit) { reload() }
+    // Follow the shared copy, so a template edited or deleted on its own
+    // page shows here straight away.
+    LaunchedEffect(AppDataCache.templates) { AppDataCache.templates?.let { templates = it } }
 
     val presentCategories = remember(templates) {
         ALL_CATEGORIES.filter { cat -> templates.any { it.category == cat } }
@@ -118,6 +121,7 @@ fun WorkoutsScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
+            state = rememberTabListState(1),
             modifier = Modifier
                 .fillMaxSize()
                 .background(AppBackground)

@@ -113,14 +113,6 @@ fun HomeScreen(
     var workoutPendingDelete by remember { mutableStateOf<com.example.workoutlog_androidstudio.WorkoutSummary?>(null) }
     val coroutineScope = rememberCoroutineScope()
 
-    var deletedWorkoutTitle by remember { mutableStateOf<String?>(null) }
-    var toastVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(toastVisible) {
-        if (toastVisible) {
-            delay(2500)
-            toastVisible = false
-        }
-    }
 
     LaunchedEffect(Unit) {
         try {
@@ -180,6 +172,7 @@ fun HomeScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
     LazyColumn(
+        state = com.example.workoutlog_androidstudio.rememberTabListState(0),
         modifier = Modifier
             .fillMaxSize()
             .background(_root_ide_package_.com.example.workoutlog_androidstudio.AppBackground)
@@ -358,31 +351,12 @@ fun HomeScreen(
             onCancel = { workoutPendingDelete = null },
             onConfirm = {
                 workoutPendingDelete = null
-
-                _root_ide_package_.com.example.workoutlog_androidstudio.AppDataCache.removeWorkout(
-                    workout.id
-                )
-                deletedWorkoutTitle = workout.title
-                toastVisible = true
-                coroutineScope.launch {
-                    try {
-                        // One that never uploaded only lived on the phone.
-                        if (!_root_ide_package_.com.example.workoutlog_androidstudio.isLocalWorkoutId(
-                                workout.id
-                            )
-                        ) NetworkClient.workoutApi.deleteWorkout(workout.id)
-                    } catch (e: Exception) {
-                        _root_ide_package_.com.example.workoutlog_androidstudio.AppDataCache.addWorkout(
-                            workout
-                        )
-                        toastVisible = false
-                    }
-                }
+                // Same steps (and toast) as deleting from All Workouts or the workout page.
+                _root_ide_package_.com.example.workoutlog_androidstudio.WorkoutDeletion.delete(workout)
             }
         )
     }
 
-    DeletedToast(visible = toastVisible, message = "\"${deletedWorkoutTitle.orEmpty()}\" deleted", aboveTabBar = true)
     }
 }
 

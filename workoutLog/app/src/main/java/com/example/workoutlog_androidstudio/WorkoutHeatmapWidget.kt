@@ -1,15 +1,19 @@
 package com.example.workoutlog_androidstudio
 
+import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Build
+import androidx.collection.intSetOf
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -21,6 +25,7 @@ import androidx.glance.LocalSize
 import androidx.glance.action.Action
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionStartActivity
@@ -49,6 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.TextStyle as JavaTextStyle
@@ -67,6 +73,10 @@ import java.util.Locale
  * Figures and grids are drawn into bitmaps (widgets can't run Compose
  * drawing). Start opens the app with the same intent as a gym reminder's
  * "Start workout", so it starts the planned day's template exactly like that.
+ *
+ * Widget picker previews (Android 15+): each widget's providePreview runs
+ * the same layout as the real widget, filled with the user's own data, or a
+ * sample when there's none yet. WidgetPreviews publishes them.
  */
 
 // ---------------------------------------------------------------------------
@@ -88,6 +98,56 @@ object TrainLogWidgets {
         listOf(UpNextWidget(), UpNextBarWidget(), WorkoutHeatmapWidget(), StreakWidget()).forEach { widget ->
             runCatching { widget.updateAll(context) }
         }
+        runCatching { WidgetPreviews.publishIfDue(context) }
+    }
+}
+
+/**
+ * The pictures in the launcher's widget picker (Android 15+). Without them
+ * the picker shows a blank white card. Android limits how often an app may
+ * publish them (about twice an hour), so this runs when the widgets refresh
+ * but only publishes when it's worth it: after an app update, when the
+ * user's real data first becomes available, or every 6 hours to keep them
+ * current.
+ */
+object WidgetPreviews {
+    private const val PREFS = "widget_previews"
+    private const val MIN_GAP_MS = 30 * 60 * 1000L
+    private const val REFRESH_MS = 6 * 60 * 60 * 1000L
+
+    suspend fun publishIfDue(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val since = now - prefs.getLong("last", 0L)
+        if (since < MIN_GAP_MS) return
+        val version = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+        }.getOrDefault(0L)
+        val real = previewData(context) != null
+        val due = prefs.getLong("version", -1L) != version ||
+            !prefs.getBoolean("ok", false) ||
+            (real && !prefs.getBoolean("real", false)) ||
+            since >= REFRESH_MS
+        if (!due) return
+
+        val manager = GlanceAppWidgetManager(context)
+        val home = intSetOf(AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN)
+        val ok = listOf(
+            UpNextWidgetReceiver::class,
+            UpNextBarWidgetReceiver::class,
+            WorkoutHeatmapWidgetReceiver::class,
+            StreakWidgetReceiver::class
+        ).map { receiver ->
+            runCatching { manager.setWidgetPreviews(receiver, home) }.getOrNull() ==
+                GlanceAppWidgetManager.SET_WIDGET_PREVIEWS_RESULT_SUCCESS
+        }.all { it }
+        prefs.edit()
+            .putLong("last", now)
+            .putLong("version", version)
+            .putBoolean("ok", ok)
+            .putBoolean("real", real && ok)
+            .apply()
     }
 }
 
@@ -110,6 +170,45 @@ private suspend fun loadWidgetData(context: Context): WidgetData? {
         null
     } ?: return null
     return WidgetData(workouts, TrainingPlanStore.plan)
+}
+
+/** The user's data for the picker previews, or null to show the sample
+ *  (signed out, offline with nothing saved, or no workouts yet). */
+private suspend fun previewData(context: Context): WidgetData? =
+    runCatching { loadWidgetData(context) }.getOrNull()?.takeIf { it.workouts.isNotEmpty() }
+
+/** A believable stretch of training for the previews: 11+ weeks of Mon, Tue,
+ *  Thu, Fri and Sat with varied volume, a few missed Saturdays, nothing
+ *  before that. Every week reaches 4 days, so the streak reads well. */
+private class SampleHistory(today: LocalDate) {
+    val levels: Map<LocalDate, Float>
+    val missed: Set<LocalDate>
+
+    init {
+        val steps = listOf(1f, 0.75f, 1f, 0.5f, 1f, 0.75f, 0.3f)
+        val lv = mutableMapOf<LocalDate, Float>()
+        val ms = mutableSetOf<LocalDate>()
+        var date = weekStartOf(today).minusWeeks(11)
+        var i = 0
+        while (!date.isAfter(today)) {
+            when (date.dayOfWeek) {
+                DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY -> {
+                    lv[date] = steps[i++ % steps.size]
+                }
+                DayOfWeek.SATURDAY -> {
+                    if (date.dayOfYear % 3 == 0 && date != today) {
+                        ms += date
+                    } else {
+                        lv[date] = steps[i++ % steps.size]
+                    }
+                }
+                else -> Unit
+            }
+            date = date.plusDays(1)
+        }
+        levels = lv
+        missed = ms
+    }
 }
 
 private fun WorkoutSummary.day(): LocalDate? = runCatching { LocalDate.parse(date) }.getOrNull()
@@ -265,21 +364,47 @@ private fun upNextInfo(data: WidgetData, today: LocalDate = LocalDate.now()): Up
 
 class UpNextWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
+    override val previewSizeMode = SizeMode.Responsive(setOf(DpSize(110.dp, 110.dp), DpSize(160.dp, 160.dp)))
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val data = loadWidgetData(context)
         val info = data?.let { upNextInfo(it) }
-        provideContent {
-            val ctx = LocalContext.current
-            WidgetCard(onClick = if (info != null && !info.resting) startAction(ctx, info.label) else openAppAction(ctx)) {
-                when {
-                    data == null -> WidgetMessage("Open TrainLog to load Up next.")
-                    info == null -> NoUpNext(ctx)
-                    else -> UpNextSquare(info)
-                }
-            }
+        provideContent { UpNextSquareContent(loaded = data != null, info = info) }
+    }
+
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        val info = previewUpNextInfo(context)
+        provideContent { UpNextSquareContent(loaded = true, info = info) }
+    }
+}
+
+@Composable
+private fun UpNextSquareContent(loaded: Boolean, info: UpNextInfo?) {
+    val ctx = LocalContext.current
+    WidgetCard(onClick = if (info != null && !info.resting) startAction(ctx, info.label) else openAppAction(ctx)) {
+        when {
+            !loaded -> WidgetMessage("Open TrainLog to load Up next.")
+            info == null -> NoUpNext(ctx)
+            else -> UpNextSquare(info)
         }
     }
+}
+
+/** The user's Up next for the previews, or a sample Push day. */
+private suspend fun previewUpNextInfo(context: Context): UpNextInfo =
+    previewData(context)?.let { runCatching { upNextInfo(it) }.getOrNull() } ?: sampleUpNextInfo()
+
+private fun sampleUpNextInfo(): UpNextInfo {
+    val regions = listOf("CHEST", "SHOULDERS", "TRICEPS").flatMap { regionsOfMuscle(it) }.toSet()
+    return UpNextInfo(
+        title = "Push day",
+        label = "Push",
+        detail = "Last: 4 days ago",
+        rested = "chest, shoulders rested",
+        resting = false,
+        view = bestViewFor(regions),
+        level = { r -> if (r in regions) 1f else 0f }
+    )
 }
 
 class UpNextWidgetReceiver : GlanceAppWidgetReceiver() {
@@ -333,18 +458,27 @@ private fun UpNextSquare(info: UpNextInfo) {
 
 class UpNextBarWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
+    override val previewSizeMode = SizeMode.Responsive(setOf(DpSize(250.dp, 56.dp), DpSize(320.dp, 64.dp)))
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val data = loadWidgetData(context)
         val info = data?.let { upNextInfo(it) }
-        provideContent {
-            val ctx = LocalContext.current
-            WidgetCard(onClick = if (info != null && !info.resting) startAction(ctx, info.label) else openAppAction(ctx)) {
-                when {
-                    data == null -> WidgetMessage("Open TrainLog to load Up next.")
-                    else -> UpNextBar(info, ctx)
-                }
-            }
+        provideContent { UpNextBarContent(loaded = data != null, info = info) }
+    }
+
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        val info = previewUpNextInfo(context)
+        provideContent { UpNextBarContent(loaded = true, info = info) }
+    }
+}
+
+@Composable
+private fun UpNextBarContent(loaded: Boolean, info: UpNextInfo?) {
+    val ctx = LocalContext.current
+    WidgetCard(onClick = if (info != null && !info.resting) startAction(ctx, info.label) else openAppAction(ctx)) {
+        when {
+            !loaded -> WidgetMessage("Open TrainLog to load Up next.")
+            else -> UpNextBar(info, ctx)
         }
     }
 }
@@ -394,46 +528,74 @@ private fun UpNextBar(info: UpNextInfo?, context: Context) {
 // Consistency (4x2) - same shading and missed outlines as Home's heatmap
 // ---------------------------------------------------------------------------
 
+private class HeatmapState(val levels: Map<LocalDate, Float>, val missed: Set<LocalDate>, val thisMonth: Int)
+
+private fun heatmapState(data: WidgetData, today: LocalDate) = HeatmapState(
+    levels = heatmapLevels(data.workouts, data.plan, today),
+    missed = missedDays(data.workouts, data.plan, today),
+    thisMonth = data.workouts.mapNotNull { it.day() }
+        .filter { YearMonth.from(it) == YearMonth.from(today) }.distinct().size
+)
+
+private fun sampleHeatmapState(today: LocalDate): HeatmapState {
+    val sample = SampleHistory(today)
+    return HeatmapState(
+        levels = sample.levels,
+        missed = sample.missed,
+        thisMonth = sample.levels.keys.count { YearMonth.from(it) == YearMonth.from(today) }
+    )
+}
+
 class WorkoutHeatmapWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
+    override val previewSizeMode = SizeMode.Responsive(setOf(DpSize(250.dp, 130.dp), DpSize(320.dp, 170.dp)))
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val data = loadWidgetData(context)
         val today = LocalDate.now()
-        val levels = data?.let { heatmapLevels(it.workouts, it.plan, today) }.orEmpty()
-        val missed = data?.let { missedDays(it.workouts, it.plan, today) }.orEmpty()
-        val thisMonth = data?.workouts.orEmpty().mapNotNull { it.day() }
-            .filter { YearMonth.from(it) == YearMonth.from(today) }.distinct().size
-        provideContent {
-            val ctx = LocalContext.current
-            WidgetCard(onClick = openAppAction(ctx)) {
-                if (data == null) {
-                    WidgetMessage("Couldn't load. Tap to open TrainLog.")
-                } else {
-                    val size = LocalSize.current
-                    val gridW = size.width - WIDGET_PAD_H * 2
-                    val gridH = size.height - WIDGET_PAD_V * 2 - 20.dp
-                    // Drawn to fit the space, then trimmed to what it used.
-                    val grid = twoMonthBitmap(ctx, ctx.px(gridW), ctx.px(gridH), levels, missed, today)
-                    val usedH = (grid.height / ctx.resources.displayMetrics.density).dp
-                    Column(modifier = GlanceModifier.fillMaxSize()) {
-                        Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Box(modifier = GlanceModifier.defaultWeight()) { SmallLabel("CONSISTENCY") }
-                            Text(text = "$thisMonth", style = text(AppTextPrimary, 11f, bold = true))
-                            Text(text = " this month", style = text(AppTextSecondary, 11f))
-                        }
-                        // Any height left over goes evenly above and below the grid.
-                        Box(
-                            modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Image(
-                                provider = ImageProvider(grid),
-                                contentDescription = "Workouts last month and this month",
-                                modifier = GlanceModifier.size(gridW, usedH)
-                            )
-                        }
-                    }
+        val state = loadWidgetData(context)?.let { heatmapState(it, today) }
+        provideContent { HeatmapContent(state, today) }
+    }
+
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        val today = LocalDate.now()
+        val state = previewData(context)?.let { runCatching { heatmapState(it, today) }.getOrNull() }
+            ?: sampleHeatmapState(today)
+        provideContent { HeatmapContent(state, today) }
+    }
+}
+
+@Composable
+private fun HeatmapContent(state: HeatmapState?, today: LocalDate) {
+    val ctx = LocalContext.current
+    WidgetCard(onClick = openAppAction(ctx)) {
+        if (state == null) {
+            WidgetMessage("Couldn't load. Tap to open TrainLog.")
+        } else {
+            val levels = state.levels
+            val missed = state.missed
+            val thisMonth = state.thisMonth
+            val size = LocalSize.current
+            val gridW = size.width - WIDGET_PAD_H * 2
+            val gridH = size.height - WIDGET_PAD_V * 2 - 20.dp
+            // Drawn to fit the space, then trimmed to what it used.
+            val grid = twoMonthBitmap(ctx, ctx.px(gridW), ctx.px(gridH), levels, missed, today)
+            val usedH = (grid.height / ctx.resources.displayMetrics.density).dp
+            Column(modifier = GlanceModifier.fillMaxSize()) {
+                Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = GlanceModifier.defaultWeight()) { SmallLabel("CONSISTENCY") }
+                    Text(text = "$thisMonth", style = text(AppTextPrimary, 11f, bold = true))
+                    Text(text = " this month", style = text(AppTextSecondary, 11f))
+                }
+                // Any height left over goes evenly above and below the grid.
+                Box(
+                    modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        provider = ImageProvider(grid),
+                        contentDescription = "Workouts last month and this month",
+                        modifier = GlanceModifier.size(gridW, usedH)
+                    )
                 }
             }
         }
@@ -465,66 +627,108 @@ internal fun weeksOnTarget(trainedDates: Set<LocalDate>, target: Int, today: Loc
     return streak
 }
 
+private class StreakState(
+    val streak: Int,
+    val doneThisWeek: Int,
+    val target: Int,
+    val levels: Map<LocalDate, Float>,
+    val missed: Set<LocalDate>
+)
+
+private suspend fun streakState(data: WidgetData, today: LocalDate): StreakState {
+    val trained = data.workouts.mapNotNull { it.day() }.toSet()
+    // The weekly target the user set (as on Home); else their plan's training days.
+    val profile = AppDataCache.profile ?: runCatching { withTimeoutOrNull(5_000) { AppDataCache.loadProfile() } }.getOrNull()
+    val target = profile?.weeklyWorkoutTarget
+        ?: data.plan?.trainingDays?.size?.takeIf { it > 0 }
+        ?: 4
+    return StreakState(
+        streak = weeksOnTarget(trained, target, today),
+        doneThisWeek = (0L..6L).count { weekStartOf(today).plusDays(it) in trained },
+        target = target,
+        levels = heatmapLevels(data.workouts, data.plan, today),
+        missed = missedDays(data.workouts, data.plan, today)
+    )
+}
+
+private fun sampleStreakState(today: LocalDate): StreakState {
+    val sample = SampleHistory(today)
+    val trained = sample.levels.keys
+    return StreakState(
+        streak = weeksOnTarget(trained, 4, today),
+        doneThisWeek = (0L..6L).count { weekStartOf(today).plusDays(it) in trained },
+        target = 4,
+        levels = sample.levels,
+        missed = sample.missed
+    )
+}
+
 class StreakWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
+    override val previewSizeMode = SizeMode.Responsive(setOf(DpSize(110.dp, 110.dp), DpSize(160.dp, 160.dp)))
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val data = loadWidgetData(context)
         val today = LocalDate.now()
-        val trained = data?.workouts.orEmpty().mapNotNull { it.day() }.toSet()
-        // The weekly target the user set (as on Home); else their plan's training days.
-        val profile = AppDataCache.profile ?: runCatching { withTimeoutOrNull(5_000) { AppDataCache.loadProfile() } }.getOrNull()
-        val target = profile?.weeklyWorkoutTarget
-            ?: data?.plan?.trainingDays?.size?.takeIf { it > 0 }
-            ?: 4
-        val streak = weeksOnTarget(trained, target, today)
-        val doneThisWeek = (0L..6L).count { weekStartOf(today).plusDays(it) in trained }
-        val levels = data?.let { heatmapLevels(it.workouts, it.plan, today) }.orEmpty()
-        val missed = data?.let { missedDays(it.workouts, it.plan, today) }.orEmpty()
-        provideContent {
-            val ctx = LocalContext.current
-            WidgetCard(onClick = openAppAction(ctx)) {
-                if (data == null) {
-                    WidgetMessage("Couldn't load. Tap to open TrainLog.")
-                } else {
-                    val size = LocalSize.current
-                    val stripW = size.width - WIDGET_PAD_H * 2
-                    // The grid fills everything under the number: cell size
-                    // from the height left, then as many weeks (columns) as
-                    // fit the width (4-26), stretched to fill it exactly.
-                    val gap = 2.5f
-                    val spaceH = (size.height - WIDGET_PAD_V * 2 - 56.dp).value.coerceAtLeast(30f)
-                    val cellByHeight = (spaceH - 6 * gap) / 7f
-                    val weeks = ((stripW.value + gap) / (cellByHeight + gap)).toInt().coerceIn(4, 26)
-                    val cell = minOf(cellByHeight, (stripW.value - (weeks - 1) * gap) / weeks)
-                    val stripH = (cell * 7 + 6 * gap).dp
-                    Column(modifier = GlanceModifier.fillMaxSize()) {
-                        SmallLabel("ON TARGET")
-                        Spacer(modifier = GlanceModifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text(
-                                text = if (streak > 0) "$streak" else "$doneThisWeek/$target",
-                                style = text(AppAccent, if (streak > 0) 32f else 26f, bold = true)
-                            )
-                            Spacer(modifier = GlanceModifier.width(6.dp))
-                            Text(
-                                text = when {
-                                    streak == 1 -> "week in a row"
-                                    streak > 1 -> "weeks in a row"
-                                    else -> "this week"
-                                },
-                                style = text(AppTextPrimary, 11f, bold = true),
-                                modifier = GlanceModifier.padding(bottom = 6.dp)
-                            )
-                        }
-                        Spacer(modifier = GlanceModifier.defaultWeight())
-                        Image(
-                            provider = ImageProvider(weekStripBitmap(ctx, weeks, ctx.px(stripW), ctx.px(stripH), levels, missed, today)),
-                            contentDescription = "Workouts in the last $weeks weeks",
-                            modifier = GlanceModifier.size(stripW, stripH)
-                        )
-                    }
+        val state = loadWidgetData(context)?.let { streakState(it, today) }
+        provideContent { StreakContent(state, today) }
+    }
+
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        val today = LocalDate.now()
+        val state = previewData(context)?.let { runCatching { streakState(it, today) }.getOrNull() }
+            ?: sampleStreakState(today)
+        provideContent { StreakContent(state, today) }
+    }
+}
+
+@Composable
+private fun StreakContent(state: StreakState?, today: LocalDate) {
+    val ctx = LocalContext.current
+    WidgetCard(onClick = openAppAction(ctx)) {
+        if (state == null) {
+            WidgetMessage("Couldn't load. Tap to open TrainLog.")
+        } else {
+            val streak = state.streak
+            val doneThisWeek = state.doneThisWeek
+            val target = state.target
+            val levels = state.levels
+            val missed = state.missed
+            val size = LocalSize.current
+            val stripW = size.width - WIDGET_PAD_H * 2
+            // The grid fills everything under the number: cell size
+            // from the height left, then as many weeks (columns) as
+            // fit the width (4-26), stretched to fill it exactly.
+            val gap = 2.5f
+            val spaceH = (size.height - WIDGET_PAD_V * 2 - 56.dp).value.coerceAtLeast(30f)
+            val cellByHeight = (spaceH - 6 * gap) / 7f
+            val weeks = ((stripW.value + gap) / (cellByHeight + gap)).toInt().coerceIn(4, 26)
+            val cell = minOf(cellByHeight, (stripW.value - (weeks - 1) * gap) / weeks)
+            val stripH = (cell * 7 + 6 * gap).dp
+            Column(modifier = GlanceModifier.fillMaxSize()) {
+                SmallLabel("ON TARGET")
+                Spacer(modifier = GlanceModifier.height(4.dp))
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = if (streak > 0) "$streak" else "$doneThisWeek/$target",
+                        style = text(AppAccent, if (streak > 0) 32f else 26f, bold = true)
+                    )
+                    Spacer(modifier = GlanceModifier.width(6.dp))
+                    Text(
+                        text = when {
+                            streak == 1 -> "week in a row"
+                            streak > 1 -> "weeks in a row"
+                            else -> "this week"
+                        },
+                        style = text(AppTextPrimary, 11f, bold = true),
+                        modifier = GlanceModifier.padding(bottom = 6.dp)
+                    )
                 }
+                Spacer(modifier = GlanceModifier.defaultWeight())
+                Image(
+                    provider = ImageProvider(weekStripBitmap(ctx, weeks, ctx.px(stripW), ctx.px(stripH), levels, missed, today)),
+                    contentDescription = "Workouts in the last $weeks weeks",
+                    modifier = GlanceModifier.size(stripW, stripH)
+                )
             }
         }
     }

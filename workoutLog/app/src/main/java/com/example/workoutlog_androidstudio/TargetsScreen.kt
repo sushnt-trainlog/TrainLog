@@ -1,5 +1,6 @@
 package com.example.workoutlog_androidstudio
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,10 +64,11 @@ fun TargetsScreen(
     var isLoading by remember { mutableStateOf(AppDataCache.profile == null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    var targetWeightText by remember {
+    // Saved, so a half-typed change survives the activity being recreated.
+    var targetWeightText by rememberSaveable {
         mutableStateOf(AppDataCache.profile?.targetWeightKg?.let { Units.weightText(it) } ?: "")
     }
-    var weeklyTarget by remember { mutableStateOf(AppDataCache.profile?.weeklyWorkoutTarget ?: 6) }
+    var weeklyTarget by rememberSaveable { mutableStateOf(AppDataCache.profile?.weeklyWorkoutTarget ?: 6) }
 
     var isSaving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
@@ -73,14 +76,24 @@ fun TargetsScreen(
 
     val coroutineScope = rememberCoroutineScope()
 
+    /** True when the fields differ from the saved profile. */
+    fun hasUnsavedChanges(): Boolean =
+        targetWeightText != (profile?.targetWeightKg?.let { Units.weightText(it) } ?: "") ||
+            weeklyTarget != (profile?.weeklyWorkoutTarget ?: 6)
+
     suspend fun reload(force: Boolean = false) {
         isLoading = profile == null
         errorMessage = null
         try {
+            // Only fill the fields from the server when they still show what
+            // was loaded before - never over something the user typed.
+            val untouched = !hasUnsavedChanges()
             val loaded = AppDataCache.loadProfile(force = force)
             profile = loaded
-            targetWeightText = loaded.targetWeightKg?.let { Units.weightText(it) } ?: ""
-            weeklyTarget = loaded.weeklyWorkoutTarget
+            if (untouched || force) {
+                targetWeightText = loaded.targetWeightKg?.let { Units.weightText(it) } ?: ""
+                weeklyTarget = loaded.weeklyWorkoutTarget
+            }
         } catch (e: Exception) {
             errorMessage = "Couldn't load your targets. Check your connection."
         } finally {
@@ -89,6 +102,26 @@ fun TargetsScreen(
     }
 
     LaunchedEffect(Unit) { reload() }
+
+    // Leaving with changes that haven't been saved: ask first, whether it's
+    // the back chevron or the back gesture/button.
+    var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
+    fun leave() { if (!isLoading && hasUnsavedChanges()) showDiscardConfirm = true else onBack() }
+    BackHandler(enabled = !isLoading && hasUnsavedChanges() && (ActiveWorkoutState.workout == null || ActiveWorkoutState.isMinimized)) {
+        showDiscardConfirm = true
+    }
+    if (showDiscardConfirm) {
+        DeleteConfirmationPopup(
+            title = "Discard changes?",
+            message = "Your new targets haven't been saved.",
+            confirmLabel = "Discard",
+            onConfirm = {
+                showDiscardConfirm = false
+                onBack()
+            },
+            onCancel = { showDiscardConfirm = false }
+        )
+    }
 
     fun save() {
         if (isSaving) return
@@ -107,6 +140,8 @@ fun TargetsScreen(
                 )
                 profile = updated
                 AppDataCache.replaceProfile(updated)
+                // Show it as saved (e.g. "80" -> "80.0"), so nothing reads as unsaved.
+                targetWeightText = updated.targetWeightKg?.let { Units.weightText(it) } ?: ""
                 savedMessageVisible = true
             } catch (e: Exception) {
                 saveError = serverRefusal(e) ?: "Couldn't save your targets. Check your connection and try again."
@@ -128,7 +163,7 @@ fun TargetsScreen(
                 .padding(start = 12.dp, end = 12.dp, top = 24.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BackChevronRow(onBack = onBack, label = "Profile")
+            BackChevronRow(onBack = { leave() }, label = "Profile")
         }
 
         LoadingOrError(isLoading = isLoading, errorMessage = errorMessage) {

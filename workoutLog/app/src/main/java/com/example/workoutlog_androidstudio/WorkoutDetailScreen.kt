@@ -1,5 +1,7 @@
 package com.example.workoutlog_androidstudio
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.ui.platform.LocalContext
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedVisibility
@@ -54,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -91,7 +94,13 @@ import kotlinx.coroutines.launch
 fun WorkoutDetailScreen(
     workout: WorkoutSummary,
     onBack: () -> Unit,
+    /** Where back goes ("Home", "Calendar", "All workouts"...), shown beside the chevron. */
+    backLabel: String = "Back",
     onOpenExerciseHistory: (exerciseId: Int, exerciseName: String) -> Unit = { _, _ -> },
+    /** The workout was just deleted from this page - close it. */
+    onDeleted: () -> Unit = onBack,
+    /** "Repeat workout": start a new one with these exercises, in this order. */
+    onRepeatWorkout: (name: String, exercises: List<ExerciseResponse>) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     // Seeded straight from AppDataCache when this workout (or the exercise
@@ -168,24 +177,24 @@ fun WorkoutDetailScreen(
     val mapShading = remember(setsOnMap) { workoutShading(setsOnMap) }
 
     // ---- Edit mode state ----
-    var isEditing by remember { mutableStateOf(false) }
+    var isEditing by rememberSaveable { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
-    var editedWorkoutName by remember { mutableStateOf("") }
-    var editedNotes by remember { mutableStateOf("") }
-    var editableExercises by remember { mutableStateOf<List<EditableExercise>>(emptyList()) }
+    var editedWorkoutName by rememberSaveable { mutableStateOf("") }
+    var editedNotes by rememberSaveable { mutableStateOf("") }
+    var editableExercises by rememberSaveable { mutableStateOf<List<EditableExercise>>(emptyList()) }
     // Snapshot taken the moment editing starts - diffed against editableExercises
     // on save to work out exactly what changed (added, edited, or removed).
-    var originalExercises by remember { mutableStateOf<List<EditableExercise>>(emptyList()) }
-    var showAddExerciseDialog by remember { mutableStateOf(false) }
-    var showCustomExerciseDialog by remember { mutableStateOf(false) }
-    var customExercisePrefillName by remember { mutableStateOf("") }
+    var originalExercises by rememberSaveable { mutableStateOf<List<EditableExercise>>(emptyList()) }
+    var showAddExerciseDialog by rememberSaveable { mutableStateOf(false) }
+    var showCustomExerciseDialog by rememberSaveable { mutableStateOf(false) }
+    var customExercisePrefillName by rememberSaveable { mutableStateOf("") }
     var isCreatingCustomExercise by remember { mutableStateOf(false) }
     var customExerciseError by remember { mutableStateOf<String?>(null) }
 
     // "Save as Template" - lets this already-logged workout become a
     // reusable template under "My Workouts".
-    var showSaveAsTemplateDialog by remember { mutableStateOf(false) }
+    var showSaveAsTemplateDialog by rememberSaveable { mutableStateOf(false) }
     var isSavingTemplate by remember { mutableStateOf(false) }
     var saveTemplateError by remember { mutableStateOf<String?>(null) }
     var templateSavedToastVisible by remember { mutableStateOf(false) }
@@ -229,10 +238,61 @@ fun WorkoutDetailScreen(
         saveError = null
     }
 
+    // ---- Delete, and leaving an edit without saving ----
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
+    fun hasUnsavedEdits(): Boolean =
+        editableExercises != originalExercises ||
+            (editedWorkoutName.trim().isNotBlank() && editedWorkoutName.trim() != displayedTitle) ||
+            editedNotes != detail?.notes.orEmpty()
+    // The back gesture/button while editing: never drop edits silently.
+    // Nothing changed -> just leave edit mode; otherwise ask first.
+    // (Not while a workout in progress is open full screen on top - back minimizes that.)
+    BackHandler(enabled = isEditing && !isSaving && (ActiveWorkoutState.workout == null || ActiveWorkoutState.isMinimized)) {
+        if (hasUnsavedEdits()) showDiscardConfirm = true else cancelEditing()
+    }
+    if (showDiscardConfirm) {
+        DeleteConfirmationPopup(
+            title = "Discard changes?",
+            message = "Your edits to this workout haven't been saved.",
+            confirmLabel = "Discard",
+            onConfirm = {
+                showDiscardConfirm = false
+                cancelEditing()
+            },
+            onCancel = { showDiscardConfirm = false }
+        )
+    }
+    if (showDeleteConfirm) {
+        DeleteConfirmationPopup(
+            title = "Delete workout?",
+            message = "\"$displayedTitle\" will be permanently deleted. This can't be undone.",
+            onConfirm = {
+                showDeleteConfirm = false
+                WorkoutDeletion.delete(workout.copy(title = displayedTitle))
+                onDeleted()
+            },
+            onCancel = { showDeleteConfirm = false }
+        )
+    }
+
     fun saveEdits() {
         isSaving = true
         saveError = null
         coroutineScope.launch {
+            // Each change is recorded as done the moment the server accepts it
+            // (the "original" snapshot moves forward, new sets get their ids),
+            // so if the connection drops halfway, pressing Save again only
+            // sends what's left - it never adds the same set twice.
+            fun updateOriginal(exerciseId: Int, change: (EditableExercise?) -> EditableExercise?) {
+                val current = originalExercises.firstOrNull { it.exerciseId == exerciseId }
+                val updated = change(current)
+                originalExercises = when {
+                    current == null && updated != null -> originalExercises + updated
+                    updated == null -> originalExercises.filterNot { it.exerciseId == exerciseId }
+                    else -> originalExercises.map { if (it.exerciseId == exerciseId) updated else it }
+                }
+            }
             try {
                 // Workout name / notes - only send what actually changed.
                 val nameChanged = editedWorkoutName.trim().isNotBlank() && editedWorkoutName.trim() != displayedTitle
@@ -245,21 +305,23 @@ fun WorkoutDetailScreen(
                             notes = if (notesChanged) editedNotes else null
                         )
                     )
+                    if (nameChanged) displayedTitle = editedWorkoutName.trim()
+                    if (notesChanged) detail = detail?.copy(notes = editedNotes)
                 }
 
-                val originalById = originalExercises.associateBy { it.exerciseId }
                 val editedById = editableExercises.associateBy { it.exerciseId }
 
                 // Exercises removed entirely this session - one call cleans up
                 // every set that exercise had logged.
-                for (removedExerciseId in originalById.keys - editedById.keys) {
+                for (removedExerciseId in originalExercises.map { it.exerciseId } - editedById.keys) {
                     NetworkClient.workoutApi.deleteExerciseFromWorkout(workout.id, removedExerciseId)
+                    updateOriginal(removedExerciseId) { null }
                 }
 
                 // Exercises kept (edited or untouched) or newly added.
                 for ((exerciseId, editedExercise) in editedById) {
-                    val originalExercise = originalById[exerciseId]
-                    val originalSetsById: Map<Int, EditableSet> = originalExercise?.sets.orEmpty()
+                    val originalSetsById: Map<Int, EditableSet> = originalExercises
+                        .firstOrNull { it.exerciseId == exerciseId }?.sets.orEmpty()
                         .mapNotNull { s -> s.id?.let { id -> id to s } }
                         .toMap()
                     val editedSetIds = editedExercise.sets.mapNotNull { it.id }.toSet()
@@ -267,16 +329,17 @@ fun WorkoutDetailScreen(
                     // Sets removed from this exercise.
                     for (removedSetId in originalSetsById.keys - editedSetIds) {
                         NetworkClient.workoutApi.deleteSet(removedSetId)
+                        updateOriginal(exerciseId) { it?.copy(sets = it.sets.filterNot { s -> s.id == removedSetId }) }
                     }
 
-                    for (set in editedExercise.sets) {
+                    for ((index, set) in editedExercise.sets.withIndex()) {
                         val reps = set.reps.toIntOrNull() ?: continue
                         val weight = Units.parseWeightKg(set.kg)
 
                         if (set.id == null) {
                             // A newly added row - either on a brand-new exercise,
                             // or an extra set added to one that already existed.
-                            NetworkClient.workoutApi.logSet(
+                            val created = NetworkClient.workoutApi.logSet(
                                 workoutId = workout.id,
                                 request = NewSetRequest(
                                     exerciseId = exerciseId,
@@ -285,6 +348,12 @@ fun WorkoutDetailScreen(
                                     weightKg = weight
                                 )
                             )
+                            val saved = set.copy(id = created.id)
+                            editableExercises = editableExercises.map { e ->
+                                if (e.exerciseId != exerciseId) e
+                                else e.copy(sets = e.sets.mapIndexed { i, s -> if (i == index) saved else s })
+                            }
+                            updateOriginal(exerciseId) { it?.copy(sets = it.sets + saved) ?: editedExercise.copy(sets = listOf(saved)) }
                         } else {
                             val originalSet = originalSetsById[set.id]
                             if (originalSet != null && (originalSet.reps != set.reps || originalSet.kg != set.kg)) {
@@ -292,15 +361,15 @@ fun WorkoutDetailScreen(
                                     setId = set.id,
                                     request = UpdateSetRequest(reps = reps, weightKg = weight)
                                 )
+                                updateOriginal(exerciseId) { it?.copy(sets = it.sets.map { s -> if (s.id == set.id) set else s }) }
                             }
                         }
                     }
                 }
 
-                if (nameChanged) {
-                    displayedTitle = editedWorkoutName.trim()
-                }
                 isEditing = false
+                // PRs, charts and exercise history include this workout's sets.
+                AppDataCache.invalidateAllExerciseHistories()
                 // Force a real re-fetch (rather than the cached copy) since
                 // this workout's sets/exercises just changed on the server.
                 reload(force = true)
@@ -429,7 +498,7 @@ fun WorkoutDetailScreen(
                     tint = if (isEditing) AppTextMuted else AppAccent
                 )
                 Text(
-                    text = "History",
+                    text = backLabel,
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (isEditing) AppTextMuted else AppAccent
                 )
@@ -476,6 +545,13 @@ fun WorkoutDetailScreen(
                         }
                     }
                 } else {
+                    IconButton(onClick = { showDeleteConfirm = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = "Delete workout",
+                            tint = AppTextSecondary
+                        )
+                    }
                     IconButton(onClick = { showSaveAsTemplateDialog = true }) {
                         Icon(
                             imageVector = Icons.Filled.BookmarkAdd,
@@ -627,6 +703,30 @@ fun WorkoutDetailScreen(
                         value = (if (isEditing) editableExercises.size else groupedSets.size).toString(),
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                // Repeat: a new workout with these exercises already in it -
+                // the same white button as Start Workout on a template.
+                val repeatExercises = groupedSets.mapNotNull { it.first }.distinctBy { it.id }
+                if (!isEditing && repeatExercises.isNotEmpty()) {
+                    val workoutAlreadyActive = ActiveWorkoutState.workout != null
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(
+                        onClick = { onRepeatWorkout(displayedTitle, repeatExercises) },
+                        enabled = !workoutAlreadyActive,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+                    ) {
+                        Icon(imageVector = Icons.Filled.Repeat, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (workoutAlreadyActive) "Workout In Progress" else "Repeat workout",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
 
                 if (isEditing) {
@@ -907,7 +1007,7 @@ private data class EditableSet(
     val kg: String,
     val reps: String,
     val isDrop: Boolean = false
-)
+) : java.io.Serializable
 
 /** One exercise card's worth of state while editing a past workout. */
 private data class EditableExercise(
@@ -916,7 +1016,7 @@ private data class EditableExercise(
     val muscleGroup: String,
     val isBodyweight: Boolean,
     val sets: List<EditableSet>
-)
+) : java.io.Serializable
 
 /** A brand-new exercise added to a past workout during this edit session -
  *  starts with a single blank set, same convention as adding a fresh

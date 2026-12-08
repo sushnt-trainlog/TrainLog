@@ -1032,6 +1032,86 @@ fun Application.module() {
                 }
             }
 
+            // Edits one of this user's own custom templates: its name, notes,
+            // and exercises (the whole list, in order - it replaces the old
+            // one). Category, level and duration are worked out again from
+            // the new exercises, same as when it was made. A built-in
+            // template (no owner) can't be edited - it reports "not found",
+            // the same as another user's would.
+            put("/workout-templates/{id}") {
+                val me = call.userId()
+                val zone = call.userZone()
+                val templateId = call.parameters["id"]?.toIntOrNull()
+                if (templateId == null) {
+                    call.respondText("template id must be a number", status = HttpStatusCode.BadRequest)
+                    return@put
+                }
+                val request = try {
+                    call.receive<NewWorkoutTemplateRequest>()
+                } catch (e: Exception) {
+                    call.respondText("invalid request body", status = HttpStatusCode.BadRequest)
+                    return@put
+                }
+
+                val trimmedName = request.name.trim()
+                if (trimmedName.isEmpty()) {
+                    call.respondText("template name can't be blank", status = HttpStatusCode.BadRequest)
+                    return@put
+                }
+                if (request.exerciseIds.isEmpty()) {
+                    call.respondText("a template needs at least one exercise", status = HttpStatusCode.BadRequest)
+                    return@put
+                }
+                if (trimmedName.length > MAX_NAME_LENGTH || (request.notes?.length ?: 0) > MAX_NOTES_LENGTH ||
+                    request.exerciseIds.size > MAX_TEMPLATE_EXERCISES
+                ) {
+                    call.respondText("that workout is too long", status = HttpStatusCode.BadRequest)
+                    return@put
+                }
+                val allVisible = transaction { request.exerciseIds.all { exerciseVisible(it, me) } }
+                if (!allVisible) {
+                    call.respondText("one or more of those exercises doesn't exist", status = HttpStatusCode.BadRequest)
+                    return@put
+                }
+
+                // null = not found / not theirs, "clash" = name taken, else the new detail.
+                val result: Any? = try {
+                    transaction {
+                        val owned = WorkoutTemplates.selectAll()
+                            .where { (WorkoutTemplates.id eq templateId) and (WorkoutTemplates.userId eq me) }
+                            .limit(1)
+                            .any()
+                        if (!owned) return@transaction null
+
+                        val clash = WorkoutTemplates.selectAll()
+                            .where { (WorkoutTemplates.name.lowerCase() eq trimmedName.lowercase()) and visibleTemplates(me) }
+                            .any { it[WorkoutTemplates.id] != templateId }
+                        if (clash) return@transaction "clash"
+
+                        val resolved = resolveTemplateFields(request.exerciseIds)
+                        WorkoutTemplates.update({ (WorkoutTemplates.id eq templateId) and (WorkoutTemplates.userId eq me) }) {
+                            it[name] = trimmedName
+                            it[category] = resolved.category
+                            it[level] = resolved.level
+                            it[estimatedMinutes] = resolved.estimatedMinutes
+                            it[notes] = request.notes?.takeIf { n -> n.isNotBlank() }
+                        }
+                        WorkoutTemplateExercises.deleteWhere { WorkoutTemplateExercises.templateId eq templateId }
+                        insertTemplateExercises(templateId, request.exerciseIds)
+                        loadTemplateDetail(templateId, me, zone)
+                    }
+                } catch (e: Exception) {
+                    // Most likely a duplicate name - WorkoutTemplates.name has a unique index.
+                    "clash"
+                }
+
+                when (result) {
+                    null -> call.respondText("no template with that id", status = HttpStatusCode.NotFound)
+                    "clash" -> call.respondText("a workout with that name already exists", status = HttpStatusCode.Conflict)
+                    else -> call.respond(result as WorkoutTemplateDetailResponse)
+                }
+            }
+
             // Deletes one of this user's own custom templates. A built-in
             // template (no owner) is shared by everyone, so it can never be
             // deleted here - it just reports "not found", same as another

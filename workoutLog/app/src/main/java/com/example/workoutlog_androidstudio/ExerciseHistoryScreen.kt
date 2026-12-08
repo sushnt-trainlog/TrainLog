@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -89,6 +90,8 @@ fun ExerciseHistoryScreen(
     exerciseId: Int,
     exerciseName: String,
     onBack: () -> Unit,
+    /** Opens the workout a session came from (its page). */
+    onOpenWorkout: (workoutId: Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var history by remember(exerciseId) { mutableStateOf(AppDataCache.exerciseHistories[exerciseId]) }
@@ -110,7 +113,7 @@ fun ExerciseHistoryScreen(
     LaunchedEffect(exerciseId) { reload() }
 
     val scope = rememberCoroutineScope()
-    var showAll by remember(exerciseId) { mutableStateOf(false) }
+    var showAll by rememberSaveable(exerciseId) { mutableStateOf(false) }
     BackHandler(enabled = showAll) { showAll = false }
     var showMergePicker by remember(exerciseId) { mutableStateOf(false) }
 
@@ -163,13 +166,14 @@ fun ExerciseHistoryScreen(
                 }
             } else {
                 if (showAll) {
-                    AllSessionsPage(exerciseName = exerciseName, history = current)
+                    AllSessionsPage(exerciseName = exerciseName, history = current, onOpenWorkout = onOpenWorkout)
                 } else {
                     ExerciseHistoryContent(
                         exerciseId = exerciseId,
                         exerciseName = exerciseName,
                         history = current,
-                        onSeeAll = { showAll = true }
+                        onSeeAll = { showAll = true },
+                        onOpenWorkout = onOpenWorkout
                     )
                 }
             }
@@ -288,12 +292,13 @@ private fun ExerciseHistoryContent(
     exerciseId: Int,
     exerciseName: String,
     history: ExerciseHistoryResponse,
-    onSeeAll: () -> Unit
+    onSeeAll: () -> Unit,
+    onOpenWorkout: (workoutId: Int) -> Unit
 ) {
     val points = history.history
 
-    var selectedRange by remember { mutableStateOf(HistoryTimeRange.THREE_MONTHS) }
-    var selectedMetric by remember { mutableStateOf(HistoryMetric.HEAVIEST_SET) }
+    var selectedRange by rememberSaveable { mutableStateOf(HistoryTimeRange.THREE_MONTHS) }
+    var selectedMetric by rememberSaveable { mutableStateOf(HistoryMetric.HEAVIEST_SET) }
 
     val records = remember(history) { personalRecords(history) }
 
@@ -418,7 +423,8 @@ private fun ExerciseHistoryContent(
                 SessionHistoryCard(
                     point = point,
                     isOpen = isOpen,
-                    onToggle = { expanded[key] = !isOpen }
+                    onToggle = { expanded[key] = !isOpen },
+                    onOpenWorkout = { onOpenWorkout(point.workoutId) }
                 )
                 Spacer(modifier = Modifier.height(8.dp))
             }
@@ -525,7 +531,7 @@ private fun formatBarDate(iso: String): String = try {
 /** One session: date, PR badge and total volume, tap to show/hide the full
  *  set table. Collapsed, it shows the set count and the session's top set. */
 @Composable
-private fun SessionHistoryCard(point: ExerciseHistoryPointResponse, isOpen: Boolean, onToggle: () -> Unit) {
+private fun SessionHistoryCard(point: ExerciseHistoryPointResponse, isOpen: Boolean, onToggle: () -> Unit, onOpenWorkout: () -> Unit) {
     val sets = point.sets.sortedBy { it.setNumber }
     val topSet = topSetOf(sets)
     Column(
@@ -626,6 +632,18 @@ private fun SessionHistoryCard(point: ExerciseHistoryPointResponse, isOpen: Bool
                     )
                 }
             }
+            // The whole workout this session was part of.
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Open workout  ›",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = AppAccent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpenWorkout)
+                    .padding(vertical = 6.dp)
+            )
         }
     }
 }
@@ -835,7 +853,7 @@ private fun MuscleChip(label: String, main: Boolean) {
 /** Every logged session of this exercise, newest first (opened from the
  *  chevron next to SESSION HISTORY). */
 @Composable
-private fun AllSessionsPage(exerciseName: String, history: ExerciseHistoryResponse) {
+private fun AllSessionsPage(exerciseName: String, history: ExerciseHistoryResponse, onOpenWorkout: (workoutId: Int) -> Unit) {
     val newestFirst = remember(history) { history.history.reversed() }
     val expanded = remember(exerciseName) { mutableStateMapOf<String, Boolean>() }
     LazyColumn(
@@ -857,7 +875,7 @@ private fun AllSessionsPage(exerciseName: String, history: ExerciseHistoryRespon
             val point = newestFirst[index]
             val key = "${point.date}|${point.totalVolumeKg}|${point.sets.size}"
             val isOpen = expanded[key] ?: false
-            SessionHistoryCard(point = point, isOpen = isOpen, onToggle = { expanded[key] = !isOpen })
+            SessionHistoryCard(point = point, isOpen = isOpen, onToggle = { expanded[key] = !isOpen }, onOpenWorkout = { onOpenWorkout(point.workoutId) })
             Spacer(modifier = Modifier.height(8.dp))
         }
         item { Spacer(modifier = Modifier.height(24.dp)) }

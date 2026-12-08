@@ -292,6 +292,12 @@ object AppDataCache {
         }
     }
 
+    /** A finished workout was edited or deleted: every exercise's history
+     *  (PRs, charts) is re-fetched the next time it's opened. */
+    fun invalidateAllExerciseHistories() {
+        fresh.removeAll { it.startsWith("history:") }
+    }
+
     fun invalidateWorkoutDetail(id: Int) {
         workoutDetails = workoutDetails - id
         fresh.remove("workout:$id")
@@ -300,6 +306,13 @@ object AppDataCache {
     fun replaceTemplates(updated: List<WorkoutTemplateSummaryResponse>) {
         templates = updated
         DiskCache.write("templates", templatesSerializer, updated)
+    }
+
+    /** A template was just edited: its new detail, as the server returned it. */
+    fun putTemplateDetail(detail: WorkoutTemplateDetailResponse) {
+        templateDetails = trimmed(templateDetails - detail.id + (detail.id to detail))
+        DiskCache.write("template_details", templateDetailsSerializer, templateDetails)
+        fresh.add("template:${detail.id}")
     }
 
     fun removeTemplate(id: Int) {

@@ -11,4 +11,5 @@
     android:updatePeriodMillis="1800000"
     android:widgetCategory="home_screen"
     android:description="@string/heatmap_widget_description"
+    android:previewImage="@drawable/widget_preview_consistency"
     android:initialLayout="@layout/glance_default_loading_layout" />

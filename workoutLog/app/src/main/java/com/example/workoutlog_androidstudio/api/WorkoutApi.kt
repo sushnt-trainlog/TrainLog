@@ -67,6 +67,10 @@ interface WorkoutApi {
     @POST("workout-templates")
     suspend fun createWorkoutTemplate(@Body request: NewWorkoutTemplateRequest): WorkoutTemplateDetailResponse
 
+    /** Replaces one of your own templates' name, notes and exercises (in order). */
+    @PUT("workout-templates/{id}")
+    suspend fun updateWorkoutTemplate(@Path("id") templateId: Int, @Body request: NewWorkoutTemplateRequest): WorkoutTemplateDetailResponse
+
     @DELETE("workout-templates/{id}")
     suspend fun deleteWorkoutTemplate(@Path("id") templateId: Int)
 

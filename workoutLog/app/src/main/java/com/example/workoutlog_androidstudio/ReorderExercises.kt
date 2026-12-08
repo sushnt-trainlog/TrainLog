@@ -66,6 +66,8 @@ private val ROW_GAP = 10.dp
 fun ReorderExercisesScreen(
     exercises: List<ActiveExercise>,
     workoutName: String,
+    /** The line under each name; by default how many of its sets are done. */
+    subtitleFor: ((ActiveExercise) -> String)? = null,
     onDone: (List<ActiveExercise>) -> Unit,
     onCancel: () -> Unit
 ) {
@@ -172,7 +174,7 @@ fun ReorderExercisesScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (done == 0) "not started" else "$done of ${exercise.sets.size} sets done",
+                                text = subtitleFor?.invoke(exercise) ?: if (done == 0) "not started" else "$done of ${exercise.sets.size} sets done",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = AppTextSecondary
                             )
