@@ -110,12 +110,15 @@ fun TrainingPlanScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val explanation = remember(workouts, plan) { explainUpNext(workouts, plan) }
     var showWhy by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(AppBackground)
-            .statusBarsPadding()
-    ) {
+    // The back row stays pinned in a glass bar; once the big "Training plan"
+    // title scrolls away a small copy fades into it.
+    val scrollState = rememberScrollState()
+    GlassHeaderScaffold(
+        scrolled = rememberScrolledPast(scrollState),
+        modifier = modifier,
+        compactTitle = "Training plan",
+        showCompactTitle = rememberScrolledPast(scrollState, BigTitleScrollAway),
+        header = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -124,12 +127,14 @@ fun TrainingPlanScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         ) {
             BackChevronRow(onBack = onBack, label = "PROFILE")
         }
-
+        }
+    ) { topPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .verticalScroll(scrollState)
+                .padding(horizontal = 20.dp)
+                .padding(top = topPadding + 12.dp, bottom = 12.dp)
         ) {
             Text(
                 text = "Training plan",

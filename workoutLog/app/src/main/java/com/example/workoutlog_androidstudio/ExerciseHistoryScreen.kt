@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -68,6 +70,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.workoutlog_androidstudio.api.ExerciseHistoryPointResponse
 import com.example.workoutlog_androidstudio.api.ExerciseHistoryResponse
@@ -117,12 +120,17 @@ fun ExerciseHistoryScreen(
     BackHandler(enabled = showAll) { showAll = false }
     var showMergePicker by remember(exerciseId) { mutableStateOf(false) }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(AppBackground)
-            .statusBarsPadding()
-    ) {
+    // The back / Merge row stays pinned in a glass bar. One list state per
+    // page (main and "all sessions") so each keeps its own scroll.
+    val mainListState = rememberLazyListState()
+    val allListState = rememberLazyListState()
+    GlassHeaderScaffold(
+        scrolled = rememberScrolledPast(if (showAll) allListState else mainListState),
+        modifier = modifier,
+        header = {
+        // The "same exercise under two names?" banner sits with the back row,
+        // so it never overlaps the list.
+        Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -138,7 +146,6 @@ fun ExerciseHistoryScreen(
                 }
             }
         }
-
         ExerciseMergeControls(
             exerciseId = exerciseId,
             showPicker = showMergePicker,
@@ -153,11 +160,13 @@ fun ExerciseHistoryScreen(
                 }
             }
         )
-
-        LoadingOrError(isLoading = isLoading, errorMessage = errorMessage) {
+        }
+        }
+    ) { topPadding ->
+        LoadingOrError(isLoading = isLoading, errorMessage = errorMessage, modifier = Modifier.padding(top = topPadding)) {
             val current = history
             if (current == null || current.history.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxSize().padding(top = topPadding).padding(20.dp), contentAlignment = Alignment.Center) {
                     Text(
                         text = "No history yet for $exerciseName - log a set to start tracking it.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -166,14 +175,16 @@ fun ExerciseHistoryScreen(
                 }
             } else {
                 if (showAll) {
-                    AllSessionsPage(exerciseName = exerciseName, history = current, onOpenWorkout = onOpenWorkout)
+                    AllSessionsPage(exerciseName = exerciseName, history = current, onOpenWorkout = onOpenWorkout, listState = allListState, topPadding = topPadding)
                 } else {
                     ExerciseHistoryContent(
                         exerciseId = exerciseId,
                         exerciseName = exerciseName,
                         history = current,
                         onSeeAll = { showAll = true },
-                        onOpenWorkout = onOpenWorkout
+                        onOpenWorkout = onOpenWorkout,
+                        listState = mainListState,
+                        topPadding = topPadding
                     )
                 }
             }
@@ -293,7 +304,9 @@ private fun ExerciseHistoryContent(
     exerciseName: String,
     history: ExerciseHistoryResponse,
     onSeeAll: () -> Unit,
-    onOpenWorkout: (workoutId: Int) -> Unit
+    onOpenWorkout: (workoutId: Int) -> Unit,
+    listState: LazyListState,
+    topPadding: Dp
 ) {
     val points = history.history
 
@@ -337,8 +350,9 @@ private fun ExerciseHistoryContent(
     val firstDate = points.firstOrNull()?.date
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topPadding + 12.dp, bottom = 12.dp)
     ) {
         item {
             Text(
@@ -853,12 +867,19 @@ private fun MuscleChip(label: String, main: Boolean) {
 /** Every logged session of this exercise, newest first (opened from the
  *  chevron next to SESSION HISTORY). */
 @Composable
-private fun AllSessionsPage(exerciseName: String, history: ExerciseHistoryResponse, onOpenWorkout: (workoutId: Int) -> Unit) {
+private fun AllSessionsPage(
+    exerciseName: String,
+    history: ExerciseHistoryResponse,
+    onOpenWorkout: (workoutId: Int) -> Unit,
+    listState: LazyListState,
+    topPadding: Dp
+) {
     val newestFirst = remember(history) { history.history.reversed() }
     val expanded = remember(exerciseName) { mutableStateMapOf<String, Boolean>() }
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topPadding + 12.dp, bottom = 12.dp)
     ) {
         item {
             Text(

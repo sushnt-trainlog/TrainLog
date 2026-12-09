@@ -173,40 +173,52 @@ fun HomeScreen(
 
 
     Box(modifier = modifier.fillMaxSize()) {
-    LazyColumn(
-        state = com.example.workoutlog_androidstudio.rememberTabListState(0),
-        modifier = Modifier
-            .fillMaxSize()
-            .background(_root_ide_package_.com.example.workoutlog_androidstudio.AppBackground)
-            .statusBarsPadding()
-            .padding(horizontal = 20.dp),
-
-        contentPadding = PaddingValues(top = 24.dp, bottom = 110.dp)
-    ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+    // The date / time / week lines stay pinned in a glass bar; the feed
+    // scrolls under it.
+    val homeListState = com.example.workoutlog_androidstudio.rememberTabListState(0)
+    com.example.workoutlog_androidstudio.GlassHeaderScaffold(
+        scrolled = com.example.workoutlog_androidstudio.rememberScrolledPast(homeListState),
+        header = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 12.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = dateLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = _root_ide_package_.com.example.workoutlog_androidstudio.AppAccent
+                    )
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = _root_ide_package_.com.example.workoutlog_androidstudio.AppAccent
+                    )
+                }
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = dateLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = _root_ide_package_.com.example.workoutlog_androidstudio.AppAccent
-                )
-                Text(
-                    text = timeLabel,
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "WEEK $weekOfYear/52 // DAY $dayOfWeekNumber",
+                    style = MaterialTheme.typography.labelSmall,
                     color = _root_ide_package_.com.example.workoutlog_androidstudio.AppAccent
                 )
             }
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = "WEEK $weekOfYear/52 // DAY $dayOfWeekNumber",
-                style = MaterialTheme.typography.labelSmall,
-                color = _root_ide_package_.com.example.workoutlog_androidstudio.AppAccent
-            )
-            Spacer(modifier = Modifier.height(20.dp))
+        }
+    ) { topPadding ->
+    LazyColumn(
+        state = homeListState,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(_root_ide_package_.com.example.workoutlog_androidstudio.AppBackground)
+            .padding(horizontal = 20.dp),
+
+        contentPadding = PaddingValues(top = topPadding + 8.dp, bottom = 110.dp)
+    ) {
+        item {
             // New accounts: what to try first, ticked off as it's done.
             LaunchedEffect(previousWorkouts.isNotEmpty(), _root_ide_package_.com.example.workoutlog_androidstudio.TrainingPlanStore.plan != null) {
                 GuideStore.recordAutoSteps(
@@ -344,6 +356,7 @@ fun HomeScreen(
                 }
             }
         }
+    }
     }
 
     workoutPendingDelete?.let { workout ->

@@ -151,12 +151,15 @@ fun TargetsScreen(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(AppBackground)
-            .statusBarsPadding()
-    ) {
+    // The back row stays pinned in a glass bar; once the big "Targets"
+    // title scrolls away a small copy fades into it.
+    val scrollState = rememberScrollState()
+    GlassHeaderScaffold(
+        scrolled = rememberScrolledPast(scrollState),
+        modifier = modifier,
+        compactTitle = "Targets",
+        showCompactTitle = rememberScrolledPast(scrollState, BigTitleScrollAway),
+        header = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -165,16 +168,16 @@ fun TargetsScreen(
         ) {
             BackChevronRow(onBack = { leave() }, label = "Profile")
         }
-
-        LoadingOrError(isLoading = isLoading, errorMessage = errorMessage) {
+        }
+    ) { topPadding ->
+        LoadingOrError(isLoading = isLoading, errorMessage = errorMessage, modifier = Modifier.padding(top = topPadding)) {
                 val current = profile
                 Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
                         .padding(horizontal = 20.dp)
-                        .padding(top = 12.dp, bottom = 40.dp)
+                        .padding(top = topPadding + 12.dp, bottom = 40.dp)
                 ) {
                     Text(
                         text = "Targets",

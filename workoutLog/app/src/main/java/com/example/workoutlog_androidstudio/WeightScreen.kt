@@ -165,12 +165,15 @@ fun WeightScreen(
     val staleDays = latest?.let { daysAgo(it.date) }?.takeIf { it >= STALE_AFTER_DAYS }
     val isStale = staleDays != null
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(AppBackground)
-            .statusBarsPadding()
-    ) {
+    // The back row stays pinned in a glass bar; once the big "Weight"
+    // title scrolls away a small copy fades into it.
+    val scrollState = rememberScrollState()
+    GlassHeaderScaffold(
+        scrolled = rememberScrolledPast(scrollState),
+        modifier = modifier,
+        compactTitle = "Weight",
+        showCompactTitle = rememberScrolledPast(scrollState, BigTitleScrollAway),
+        header = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -179,14 +182,14 @@ fun WeightScreen(
         ) {
             BackChevronRow(onBack = onBack, label = "Profile")
         }
-
+        }
+    ) { topPadding ->
         Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .fillMaxSize()
+                .verticalScroll(scrollState)
                 .padding(horizontal = 20.dp)
-                .padding(top = 12.dp, bottom = 40.dp)
+                .padding(top = topPadding + 12.dp, bottom = 40.dp)
         ) {
             Text(
                 text = "Weight",

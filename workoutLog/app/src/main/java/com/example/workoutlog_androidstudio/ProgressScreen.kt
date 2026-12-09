@@ -237,13 +237,23 @@ fun ProgressScreen(
         progress?.insights.orEmpty().filterNot { DismissedInsights.isHidden(context, it) }.take(3)
     }
 
+    // "Progress" stays a big title in the list; once it scrolls away a
+    // small copy fades into the pinned glass bar.
+    val listState = rememberTabListState(2)
+    GlassHeaderScaffold(
+        scrolled = rememberScrolledPast(listState),
+        modifier = modifier,
+        compactTitle = "Progress",
+        showCompactTitle = rememberScrolledPast(listState, BigTitleScrollAway),
+        header = {}
+    ) { topPadding ->
     LazyColumn(
-        state = rememberTabListState(2),
-        modifier = modifier
+        state = listState,
+        modifier = Modifier
             .fillMaxSize()
-            .background(AppBackground)
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 120.dp)
+            .background(AppBackground),
+        // The bar is clear at rest, so the big title can sit in its lower half.
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topPadding - 24.dp, bottom = 120.dp)
     ) {
         item {
             Text(
@@ -427,6 +437,7 @@ fun ProgressScreen(
                 )
             }
         }
+    }
     }
 }
 

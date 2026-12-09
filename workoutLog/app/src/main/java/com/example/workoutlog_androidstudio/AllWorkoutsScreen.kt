@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -79,12 +80,13 @@ fun AllWorkoutsScreen(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(AppBackground)
-            .statusBarsPadding()
-    ) {
+    // The title row and the search field stay pinned in a glass bar.
+    val listState = rememberLazyListState()
+    GlassHeaderScaffold(
+        scrolled = rememberScrolledPast(listState),
+        modifier = modifier,
+        header = {
+        Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -129,20 +131,24 @@ fun AllWorkoutsScreen(
                 )
             )
         }
-
-        LoadingOrError(isLoading = isLoading, errorMessage = errorMessage) {
+        Spacer(modifier = Modifier.height(8.dp))
+        }
+        }
+    ) { topPadding ->
+        LoadingOrError(isLoading = isLoading, errorMessage = errorMessage, modifier = Modifier.padding(top = topPadding)) {
             if (workouts.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxSize().padding(top = topPadding).padding(20.dp), contentAlignment = Alignment.Center) {
                     Text(text = "No workouts logged yet.", style = MaterialTheme.typography.bodyMedium, color = AppTextSecondary)
                 }
             } else if (byMonth.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxSize().padding(top = topPadding).padding(20.dp), contentAlignment = Alignment.Center) {
                     Text(text = "No workouts match \"${query.trim()}\".", style = MaterialTheme.typography.bodyMedium, color = AppTextSecondary)
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 40.dp)
+                    contentPadding = PaddingValues(top = topPadding, bottom = 40.dp)
                 ) {
                   byMonth.forEach { (month, monthWorkouts) ->
                     // "DECEMBER 2026 · 4"

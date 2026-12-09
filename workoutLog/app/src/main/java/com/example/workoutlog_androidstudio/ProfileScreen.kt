@@ -190,12 +190,12 @@ fun ProfileScreen(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(AppBackground)
-            .statusBarsPadding()
-    ) {
+    // The ATHLETE RECORD row (with Edit / Save) stays pinned in a glass bar.
+    val listState = rememberTabListState(3)
+    GlassHeaderScaffold(
+        scrolled = rememberScrolledPast(listState),
+        modifier = modifier,
+        header = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -247,25 +247,26 @@ fun ProfileScreen(
                 }
             }
         }
-
+        }
+    ) { topPadding ->
         when {
             isLoading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxSize().padding(top = topPadding), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = AppAccent)
                 }
             }
             errorMessage != null -> {
-                Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxSize().padding(top = topPadding).padding(20.dp), contentAlignment = Alignment.Center) {
                     Text(text = errorMessage.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = AppTextSecondary)
                 }
             }
             profile != null -> {
                 val current = profile!!
                 LazyColumn(
-                    state = rememberTabListState(3),
+                    state = listState,
                     modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
 
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 12.dp, bottom = 110.dp)
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(top = topPadding + 12.dp, bottom = 110.dp)
                 ) {
                     item {
 

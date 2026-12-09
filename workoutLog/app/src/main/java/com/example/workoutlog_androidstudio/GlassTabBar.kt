@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -97,7 +98,7 @@ fun Modifier.backdropSource(state: BackdropState): Modifier = this
         drawLayer(state.layer)
     }
 
-private val BlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+internal val BlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
 /** Over the blur: dark enough that icons and labels always read. */
 private val GlassTint = Color(0xFF0B0B0D).copy(alpha = 0.62f)
@@ -108,6 +109,52 @@ private val FallbackFill = Color(0xFF141417).copy(alpha = 0.97f)
 
 private val Hairline = Color.White.copy(alpha = 0.10f)
 private val InactiveTint = Color(0xFF9A9AA0)
+
+/**
+ * Paints frosted glass behind this node: [backdrop]'s content, shifted so
+ * only the part under this node shows, blurred (Android 12+) and tinted,
+ * with a hairline along one edge. Shared by the tab dock and the sticky
+ * screen headers ([GlassHeaderScaffold]) so both are the same glass.
+ *
+ * [opacity] is read while drawing, so animating it (the headers fade their
+ * glass in once content scrolls under them) only redraws, never recomposes.
+ */
+@Composable
+internal fun Modifier.glass(
+    backdrop: BackdropState,
+    hairlineAtTop: Boolean,
+    opacity: () -> Float = { 1f }
+): Modifier {
+    val blurLayer = rememberGraphicsLayer()
+    var ownOffset by remember { mutableStateOf(Offset.Zero) }
+    return this
+        .onGloballyPositioned { ownOffset = it.positionInWindow() }
+        .drawBehind {
+            val a = opacity().coerceIn(0f, 1f)
+            if (a <= 0f) return@drawBehind
+            if (BlurSupported) {
+                val radius = 24.dp.toPx()
+                blurLayer.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
+                // A little extra saturation keeps colours behind the
+                // glass (the orange heatmap, the white button) lively.
+                blurLayer.colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.6f) })
+                val shift = ownOffset - backdrop.sourceOffset
+                blurLayer.record {
+                    translate(-shift.x, -shift.y) { drawLayer(backdrop.layer) }
+                }
+                // A blur spreads past the layer's edges by its radius, which
+                // showed as a smeared band beside the glass. Clip it to the bar.
+                blurLayer.clip = true
+                blurLayer.alpha = a
+                clipRect(0f, 0f, size.width, size.height) { drawLayer(blurLayer) }
+                drawRect(GlassTint.copy(alpha = GlassTint.alpha * a))
+            } else {
+                drawRect(FallbackFill.copy(alpha = FallbackFill.alpha * a))
+            }
+            val y = if (hairlineAtTop) 0f else size.height
+            drawLine(Hairline.copy(alpha = Hairline.alpha * a), Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+        }
+}
 
 private const val TAB_COUNT = 4
 private val ItemHeight = 64.dp
@@ -120,31 +167,10 @@ internal fun GlassDockTabBar(
     backdrop: BackdropState,
     modifier: Modifier = Modifier
 ) {
-    val blurLayer = rememberGraphicsLayer()
-    var dockOffset by remember { mutableStateOf(Offset.Zero) }
-
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .onGloballyPositioned { dockOffset = it.positionInWindow() }
-            .drawBehind {
-                if (BlurSupported) {
-                    val radius = 24.dp.toPx()
-                    blurLayer.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
-                    // A little extra saturation keeps colours behind the
-                    // glass (the orange heatmap, the white button) lively.
-                    blurLayer.colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.6f) })
-                    val shift = dockOffset - backdrop.sourceOffset
-                    blurLayer.record {
-                        translate(-shift.x, -shift.y) { drawLayer(backdrop.layer) }
-                    }
-                    drawLayer(blurLayer)
-                    drawRect(GlassTint)
-                } else {
-                    drawRect(FallbackFill)
-                }
-                drawLine(Hairline, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx())
-            }
+            .glass(backdrop, hairlineAtTop = true)
             // Taps on the glass between the buttons must not reach the cards under it.
             .pointerInput(Unit) {
                 awaitPointerEventScope {

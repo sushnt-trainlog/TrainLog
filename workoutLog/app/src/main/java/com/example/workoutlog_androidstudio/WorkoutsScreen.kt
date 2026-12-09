@@ -122,19 +122,15 @@ fun WorkoutsScreen(
     )
 
     Box(modifier = modifier.fillMaxSize()) {
-        LazyColumn(
-            state = rememberTabListState(1),
-            modifier = Modifier
-                .fillMaxSize()
-                .background(AppBackground)
-                .statusBarsPadding()
-                .padding(horizontal = 20.dp),
-
-            contentPadding = PaddingValues(top = 32.dp, bottom = 110.dp)
-        ) {
-            item {
+        // The title and + button stay pinned in a glass bar.
+        val listState = rememberTabListState(1)
+        GlassHeaderScaffold(
+            scrolled = rememberScrolledPast(listState),
+            header = {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -157,14 +153,18 @@ fun WorkoutsScreen(
                         //Text(text = "New Routine", color = AppOnAccent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-//                Text(
-//                    text = "${templates.size} ACTIVE ROUTINES",
-//                    style = MaterialTheme.typography.labelSmall,
-//                    color = AppTextMuted
-//                )
-                Spacer(modifier = Modifier.height(28.dp))
+            }
+        ) { topPadding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .background(AppBackground)
+                .padding(horizontal = 20.dp),
 
+            contentPadding = PaddingValues(top = topPadding + 20.dp, bottom = 110.dp)
+        ) {
+            item {
                 CategoryFilterRow(
                     categories = presentCategories,
                     selectedCategory = selectedCategory,
@@ -223,6 +223,7 @@ fun WorkoutsScreen(
                     }
                 }
             }
+        }
         }
 
         templatePendingDelete?.let { template ->

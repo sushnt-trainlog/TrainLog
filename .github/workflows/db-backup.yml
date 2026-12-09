@@ -1,0 +1,72 @@
+# Nightly backup of TrainLog's Railway Postgres database.
+#
+# Every night at 03:00 India time (21:30 UTC) this dumps the whole database,
+# encrypts it with a passphrase only you know, and stores it as a GitHub
+# Actions artifact for 30 days. Run it any time from the Actions tab
+# ("Database backup" -> "Run workflow").
+#
+# Needs two repository secrets (Settings -> Secrets and variables -> Actions):
+#   DATABASE_URL       Railway -> Postgres service -> Variables -> DATABASE_PUBLIC_URL
+#   BACKUP_PASSPHRASE  a long random passphrase. Keep a copy in your password
+#                      manager: without it the backups can't be opened.
+#
+# To restore (only if data is actually lost):
+#   1. Actions -> a successful "Database backup" run -> download the artifact,
+#      unzip it to get trainlog-YYYY-MM-DD.dump.gpg
+#   2. gpg --decrypt --output trainlog.dump trainlog-YYYY-MM-DD.dump.gpg
+#   3. pg_restore --clean --if-exists --no-owner --dbname "<DATABASE_PUBLIC_URL>" trainlog.dump
+#   Step 3 replaces what's in that database - try it on a new, empty database first.
+
+name: Database backup
+
+on:
+  schedule:
+    - cron: "30 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install the Postgres 18 client
+        # A newer pg_dump can back up any older server, so 18 covers
+        # whatever version Railway runs.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-18
+
+      - name: Dump and encrypt the database
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DATABASE_URL" ] || [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "Set the DATABASE_URL and BACKUP_PASSPHRASE repository secrets first."; exit 1
+          fi
+          mkdir -p backup
+          name="trainlog-$(date -u +%Y-%m-%d)"
+          # Custom format: compressed, and pg_restore can restore all or part of it.
+          /usr/lib/postgresql/18/bin/pg_dump --format=custom --no-owner --no-privileges \
+            --dbname "$DATABASE_URL" --file "backup/$name.dump"
+          # Encrypt before it leaves this runner: the dump holds testers'
+          # emails and health data. The plain copy is deleted.
+          gpg --batch --yes --symmetric --cipher-algo AES256 \
+            --passphrase "$BACKUP_PASSPHRASE" \
+            --output "backup/$name.dump.gpg" "backup/$name.dump"
+          rm "backup/$name.dump"
+          ls -lh backup
+
+      - name: Keep the encrypted backup for 30 days
+        uses: actions/upload-artifact@v4
+        with:
+          name: trainlog-db-backup
+          path: backup/*.dump.gpg
+          retention-days: 30
+          if-no-files-found: error

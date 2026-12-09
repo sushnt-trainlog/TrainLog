@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -129,12 +130,12 @@ fun WorkoutCalendarScreen(
         Units.volumeText(total)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(AppBackground)
-            .statusBarsPadding()
-    ) {
+    // The back / title row stays pinned in a glass bar.
+    val listState = rememberLazyListState()
+    GlassHeaderScaffold(
+        scrolled = rememberScrolledPast(listState),
+        modifier = modifier,
+        header = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -149,13 +150,14 @@ fun WorkoutCalendarScreen(
                 color = AppTextPrimary
             )
         }
-
+        }
+    ) { topPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
                 .padding(horizontal = 20.dp),
-            contentPadding = PaddingValues(bottom = 40.dp)
+            contentPadding = PaddingValues(top = topPadding, bottom = 40.dp)
         ) {
             item {
                 if (errorMessage != null) {
