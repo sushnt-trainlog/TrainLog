@@ -107,6 +107,12 @@ interface WorkoutApi {
     @POST("feedback")
     suspend fun sendFeedback(@Body request: FeedbackRequest)
 
+    @GET("survey/status")
+    suspend fun getSurveyStatus(): SurveyStatusResponse
+
+    @POST("survey")
+    suspend fun sendSurvey(@Body request: SurveyRequest)
+
     @GET("weight-entries")
     suspend fun getWeightEntries(): List<com.example.workoutlog_androidstudio.WeightEntryResponse>
 

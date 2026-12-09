@@ -227,3 +227,21 @@ object Feedback : Table("feedback") {
 
     override val primaryKey = PrimaryKey(id)
 }
+
+/**
+ * The in-app feedback survey: one row per account (answering again
+ * replaces it). [answers] is SurveyAnswers as JSON; [finished] is false when
+ * they closed it partway with "Send and close".
+ */
+object SurveyResponses : Table("survey_responses") {
+    val id = integer("id").autoIncrement()
+    val userId = integer("user_id").references(Users.id).uniqueIndex()
+    val answers = text("answers")
+    val finished = bool("finished")
+    val appVersion = varchar("app_version", 40).nullable()
+    val device = varchar("device", 100).nullable()
+    val createdAt = datetime("created_at")
+    val updatedAt = datetime("updated_at")
+
+    override val primaryKey = PrimaryKey(id)
+}

@@ -180,6 +180,7 @@ class MainActivity : ComponentActivity() {
         AppDataCache.init(this)
         BodyFigureStore.init(this)
         GuideStore.init(this)
+        FeedbackSurvey.init(this)
         if (PendingWorkoutStore.mine.isNotEmpty()) OfflineSync.schedule(this)
         WorkoutNamer.init(this)
         GymReminderScheduler.reschedule(this)
@@ -198,6 +199,10 @@ class MainActivity : ComponentActivity() {
                     // The guide's progress belongs to the signed-in account.
                     GuideStore.useAccount(
                         if (AuthManager.isSignedIn) com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid else null
+                    )
+                    // So is the feedback survey's (when to ask, answered or not).
+                    FeedbackSurvey.useAccount(
+                        if (AuthManager.isSignedIn && !AuthManager.needsEmailVerification) com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid else null
                     )
                     if (!AuthManager.isSignedIn) {
                         AppDataCache.clear()
@@ -779,6 +784,14 @@ class MainActivity : ComponentActivity() {
                                     // just closes the screen.
                                     Log.d("EndWorkout", "Ended workout ${workout.id}: $notes")
                                     val pastLabel = ActiveWorkoutState.pastDateLabel
+                                    // Counted for the feedback survey before the
+                                    // tour hears of it (only live workouts count).
+                                    if (pastLabel == null) {
+                                        FeedbackSurvey.onWorkoutFinished(
+                                            previousWorkouts = AppDataCache.workoutSummaries.orEmpty().count { it.id != workout.id },
+                                            duringTour = GuideStore.tourRunning
+                                        )
+                                    }
                                     AppTour.workoutLogged(workout.id, workout.workoutName)
                                     endActiveWorkout()
                                     if (pastLabel == null) {
@@ -884,6 +897,34 @@ class MainActivity : ComponentActivity() {
                     ) {
                         TourOfferSheet(onStart = { GuideStore.startTour() }, onDecline = { GuideStore.declineTour() })
                     }
+
+                    // ---- The feedback survey: asked on a free Home screen after a finished workout ----
+                    val surveyCanAsk = FeedbackSurvey.promptPending && FeedbackSurvey.open == null &&
+                        ActiveWorkoutState.workout == null && screenStack.isEmpty() && selectedTab == MainTab.HOME &&
+                        !GuideStore.tourRunning && !GuideStore.welcomePending && !GuideStore.showTourOffer
+                    LaunchedEffect(surveyCanAsk) {
+                        // A moment after Home slides the new workout in, so
+                        // finishing still feels like finishing.
+                        if (surveyCanAsk) {
+                            kotlinx.coroutines.delay(600)
+                            FeedbackSurvey.showInvite()
+                        }
+                    }
+                    var lastSurveyToast by remember { mutableStateOf("") }
+                    FeedbackSurvey.toastMessage?.let { lastSurveyToast = it }
+                    LaunchedEffect(FeedbackSurvey.toastMessage) {
+                        if (FeedbackSurvey.toastMessage != null) {
+                            kotlinx.coroutines.delay(3000)
+                            FeedbackSurvey.dismissToast()
+                        }
+                    }
+                    DeletedToast(
+                        visible = FeedbackSurvey.toastMessage != null,
+                        message = lastSurveyToast,
+                        tint = AppAccent,
+                        aboveTabBar = screenStack.isEmpty()
+                    )
+                    FeedbackSurveyHost()
                 }
             }
         }

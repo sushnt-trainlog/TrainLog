@@ -36,6 +36,7 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
+import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
@@ -571,7 +572,7 @@ fun Application.module() {
         // Creates any of these tables that don't already exist yet. Safe to run
         // on every startup (including every future deploy) - it never touches
         // a table that's already there.
-        SchemaUtils.create(Users, Exercises, Workouts, SetEntries, AthleteProfile, WorkoutTemplates, WorkoutTemplateExercises, HiddenExercises, Feedback, WeightEntries)
+        SchemaUtils.create(Users, Exercises, Workouts, SetEntries, AthleteProfile, WorkoutTemplates, WorkoutTemplateExercises, HiddenExercises, Feedback, WeightEntries, SurveyResponses)
     }
 
     migrateSetEntriesWeightNullable()
@@ -599,6 +600,9 @@ fun Application.module() {
     install(CallLogging) {
         level = Level.INFO
         filter { call -> call.request.path() != "/health" }
+        // Path only, never the query string: the survey download link
+        // carries its secret key there.
+        format { call -> "${call.response.status()}: ${call.request.httpMethod.value} - ${call.request.path()}" }
     }
 
     // Anything a route didn't handle: log it with its stack trace (so it
@@ -659,6 +663,45 @@ fun Application.module() {
             } else {
                 call.respondText("database unavailable", status = HttpStatusCode.ServiceUnavailable)
             }
+        }
+
+        // The survey answers as an Excel file, for the owner only: open
+        // /admin/survey.xlsx?key=<SURVEY_EXPORT_KEY> in a browser. Without
+        // that Railway variable (16+ characters) the link doesn't exist.
+        get("/admin/survey.xlsx") {
+            val expected = System.getenv("SURVEY_EXPORT_KEY")?.trim()?.takeIf { it.length >= 16 }
+            val given = call.request.queryParameters["key"]?.trim()
+            if (expected == null || given == null ||
+                !java.security.MessageDigest.isEqual(expected.toByteArray(), given.toByteArray())
+            ) {
+                call.respondText("not found", status = HttpStatusCode.NotFound)
+                return@get
+            }
+            val rows = transaction {
+                SurveyResponses.innerJoin(Users)
+                    .selectAll()
+                    .orderBy(SurveyResponses.updatedAt, SortOrder.DESC)
+                    .map { row ->
+                        val answers = runCatching {
+                            surveyJson.decodeFromString(SurveyAnswers.serializer(), row[SurveyResponses.answers])
+                        }.getOrDefault(SurveyAnswers())
+                        SurveyRow(
+                            updatedAt = row[SurveyResponses.updatedAt],
+                            finished = row[SurveyResponses.finished],
+                            answers = answers,
+                            email = if (answers.followUp) row[Users.email] else null,
+                            appVersion = row[SurveyResponses.appVersion],
+                            device = row[SurveyResponses.device]
+                        )
+                    }
+            }
+            val fileName = "trainlog-survey-${LocalDate.now(ZoneOffset.UTC)}.xlsx"
+            call.response.headers.append(HttpHeaders.ContentDisposition, "attachment; filename=\"$fileName\"")
+            call.response.headers.append(HttpHeaders.CacheControl, "no-store")
+            call.respondBytes(
+                buildSurveyXlsx(rows),
+                io.ktor.http.ContentType.parse("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            )
         }
 
         // Everything below needs a valid Firebase ID token (see the
@@ -2006,6 +2049,69 @@ fun Application.module() {
                 call.respond(HttpStatusCode.Created)
             }
 
+            // The feedback survey: has this account answered it (so a
+            // reinstall or a second phone doesn't ask again)?
+            get("/survey/status") {
+                val me = call.userId()
+                val answered = transaction {
+                    SurveyResponses.selectAll().where { SurveyResponses.userId eq me }.limit(1).any()
+                }
+                call.respond(SurveyStatusResponse(answered))
+            }
+
+            // The feedback survey's answers: one row per account (answering
+            // again replaces it), then forwarded like feedback.
+            post("/survey") {
+                val me = call.userId()
+                val email = call.principal<JWTPrincipal>()?.payload?.getClaim("email")?.asString()
+                val request = try {
+                    call.receive<SurveyRequest>()
+                } catch (e: Exception) {
+                    call.respondText("invalid request body", status = HttpStatusCode.BadRequest)
+                    return@post
+                }
+                val answers = request.answers.cleaned()
+                if (answers == null) {
+                    call.respondText("ratings must be 1-5 and the recommend score 0-10", status = HttpStatusCode.BadRequest)
+                    return@post
+                }
+                val appVersion = request.appVersion?.trim()?.take(40)?.ifEmpty { null }
+                val device = request.device?.trim()?.take(100)?.ifEmpty { null }
+                val json = surveyJson.encodeToString(SurveyAnswers.serializer(), answers)
+                transaction {
+                    val now = nowUtc()
+                    val updated = SurveyResponses.update({ SurveyResponses.userId eq me }) {
+                        it[SurveyResponses.answers] = json
+                        it[finished] = request.finished
+                        it[SurveyResponses.appVersion] = appVersion
+                        it[SurveyResponses.device] = device
+                        it[updatedAt] = now
+                    }
+                    if (updated == 0) {
+                        SurveyResponses.insert {
+                            it[userId] = me
+                            it[SurveyResponses.answers] = json
+                            it[finished] = request.finished
+                            it[SurveyResponses.appVersion] = appVersion
+                            it[SurveyResponses.device] = device
+                            it[createdAt] = now
+                            it[updatedAt] = now
+                        }
+                    }
+                }
+                val details = listOfNotNull(
+                    email?.takeIf { answers.followUp }?.let { "$it (happy to be contacted)" },
+                    appVersion?.let { "TrainLog $it" },
+                    device
+                ).joinToString(" · ")
+                notifyOwner(
+                    subject = if (request.finished) "TrainLog survey response" else "TrainLog survey (closed partway)",
+                    text = surveySummary(answers, request.finished) + if (details.isNotEmpty()) "\n\n$details" else "",
+                    replyTo = email?.takeIf { answers.followUp }
+                )
+                call.respond(HttpStatusCode.Created)
+            }
+
             // The training plan saved to this account (see Users.trainingPlan).
             get("/training-plan") {
                 val me = call.userId()
@@ -3130,6 +3236,7 @@ private fun deleteAccount(me: Int) {
         Exercises.deleteWhere { Exercises.userId eq me }
         AthleteProfile.deleteWhere { AthleteProfile.userId eq me }
         Feedback.deleteWhere { Feedback.userId eq me }
+        SurveyResponses.deleteWhere { SurveyResponses.userId eq me }
         WeightEntries.deleteWhere { WeightEntries.userId eq me }
         Users.deleteWhere { Users.id eq me }
     }
@@ -3666,7 +3773,11 @@ private fun forwardFeedback(kind: String, message: String, email: String?, appVe
     val title = when (kind) { "BUG" -> "Bug report"; "IDEA" -> "Idea"; else -> "Feedback" }
     val details = listOfNotNull(email, appVersion?.let { "TrainLog $it" }, device).joinToString(" · ")
     val text = "New TrainLog $title\n\n$message" + if (details.isNotEmpty()) "\n\n$details" else ""
+    notifyOwner("TrainLog $title: ${message.lineSequence().first().take(60)}", text, email)
+}
 
+/** Sends [text] to every channel set up for feedback (see forwardFeedback). */
+private fun notifyOwner(subject: String, text: String, replyTo: String?) {
     val resendKey = System.getenv("RESEND_API_KEY")?.trim()?.ifEmpty { null }
     val toEmail = System.getenv("FEEDBACK_TO_EMAIL")?.trim()?.ifEmpty { null }
     if (resendKey != null && toEmail != null) {
@@ -3674,9 +3785,9 @@ private fun forwardFeedback(kind: String, message: String, email: String?, appVe
             // Resend's shared sender works without setting up a domain.
             put("from", kotlinx.serialization.json.JsonPrimitive(System.getenv("FEEDBACK_FROM_EMAIL")?.trim()?.ifEmpty { null } ?: "TrainLog <onboarding@resend.dev>"))
             put("to", kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive(toEmail))))
-            put("subject", kotlinx.serialization.json.JsonPrimitive("TrainLog $title: ${message.lineSequence().first().take(60)}"))
+            put("subject", kotlinx.serialization.json.JsonPrimitive(subject))
             put("text", kotlinx.serialization.json.JsonPrimitive(text))
-            if (email != null) put("reply_to", kotlinx.serialization.json.JsonPrimitive(email))
+            if (replyTo != null) put("reply_to", kotlinx.serialization.json.JsonPrimitive(replyTo))
         }.toString()
         postJson("https://api.resend.com/emails", body, bearer = resendKey)
     }

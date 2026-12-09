@@ -25,6 +25,36 @@ data class FeedbackRequest(
     val device: String? = null
 )
 
+/** The feedback survey's answers (FeedbackSurvey.kt). Every field can be skipped. */
+@Serializable
+data class SurveyAnswers(
+    val trainFrequency: String? = null,
+    val trackedBefore: String? = null,
+    val easeGettingStarted: Int? = null,
+    val easeLogging: Int? = null,
+    val easeFindingWorkouts: Int? = null,
+    val easeLooks: Int? = null,
+    val featuresUsed: List<String> = emptyList(),
+    val recoveryMap: String? = null,
+    val problems: List<String> = emptyList(),
+    val problemDetails: String? = null,
+    val recommend: Int? = null,
+    val changeOrAdd: String? = null,
+    val followUp: Boolean = false
+)
+
+/** POST /survey. [finished] is false for "Send and close" partway through. */
+@Serializable
+data class SurveyRequest(
+    val answers: SurveyAnswers,
+    val finished: Boolean = true,
+    val appVersion: String? = null,
+    val device: String? = null
+)
+
+@Serializable
+data class SurveyStatusResponse(val answered: Boolean = false)
+
 @Serializable
 data class WorkoutResponse(
     val id: Int,

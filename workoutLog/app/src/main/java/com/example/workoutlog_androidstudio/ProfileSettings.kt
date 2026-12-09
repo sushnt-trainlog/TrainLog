@@ -184,6 +184,16 @@ fun ProfileSettingsSections(
         )
         SettingsDivider()
         SettingsRow(glyph = SettingsGlyphKind.CHAT, title = "Send feedback", onClick = { showFeedback = true })
+        // The feedback survey, until it's been answered (FeedbackSurvey.kt).
+        if (!FeedbackSurvey.answered) {
+            SettingsDivider()
+            SettingsRow(
+                glyph = SettingsGlyphKind.SPARK,
+                title = "Take the quick survey",
+                subtitle = "About a minute. Helps decide what gets built next",
+                onClick = { FeedbackSurvey.openForm() }
+            )
+        }
         SettingsDivider()
         SettingsRow(glyph = SettingsGlyphKind.DOC, title = "Privacy policy", onClick = { openUrl(context, PRIVACY_URL) })
         SettingsDivider()

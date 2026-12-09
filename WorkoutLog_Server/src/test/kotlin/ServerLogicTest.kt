@@ -52,4 +52,38 @@ class ServerLogicTest {
         assertTrue(allowRequest(uid, isWrite = false, nowMs = start), "reads still allowed")
         assertTrue(allowRequest(uid, isWrite = true, nowMs = start + 60_000), "new minute")
     }
+
+    @Test
+    fun `survey answers out of range are refused`() {
+        assertNull(SurveyAnswers(easeLogging = 6).cleaned())
+        assertNull(SurveyAnswers(recommend = 11).cleaned())
+        val ok = SurveyAnswers(trainFrequency = "  3 to 4 times a week ", changeOrAdd = "   ").cleaned()
+        assertEquals("3 to 4 times a week", ok?.trainFrequency)
+        assertNull(ok?.changeOrAdd)
+    }
+
+    @Test
+    fun `survey spreadsheet is a valid xlsx with one row per response`() {
+        val row = SurveyRow(
+            updatedAt = java.time.LocalDateTime.of(2026, 12, 9, 20, 0),
+            finished = true,
+            answers = SurveyAnswers(recommend = 9, featuresUsed = listOf("Heatmap", "PRs"), changeOrAdd = "=1+1 <b>& rest timer"),
+            email = null, appVersion = "1.0 (1)", device = "Pixel 7"
+        )
+        val bytes = buildSurveyXlsx(listOf(row, row.copy(finished = false)))
+        val names = mutableListOf<String>()
+        var sheet = ""
+        java.util.zip.ZipInputStream(bytes.inputStream()).use { zip ->
+            while (true) {
+                val e = zip.nextEntry ?: break
+                names += e.name
+                val text = zip.readBytes().toString(Charsets.UTF_8)
+                if (e.name == "xl/worksheets/sheet1.xml") sheet = text
+            }
+        }
+        assertTrue("[Content_Types].xml" in names && "xl/workbook.xml" in names)
+        assertEquals(3, Regex("<row ").findAll(sheet).count())
+        assertTrue("=1+1 &lt;b&gt;&amp; rest timer" in sheet, "typed text stays plain text")
+        assertTrue("Closed partway" in sheet)
+    }
 }
