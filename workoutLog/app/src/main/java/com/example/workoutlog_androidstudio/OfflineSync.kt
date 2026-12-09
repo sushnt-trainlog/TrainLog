@@ -113,7 +113,12 @@ data class PendingWorkout(
     val ownerUid: String? = null,
     /** Only for a past workout: when it really started (the server moves
      *  the workout to that time). Null for a normal, live workout. */
-    val startedAtMillis: Long? = null
+    val startedAtMillis: Long? = null,
+    /** The server turned this upload down for good (a 4xx such as an
+     *  exercise that no longer exists), not just "no signal". Background
+     *  sync stops retrying it; it's tried again each time the app opens, and
+     *  the person can delete it from its card. */
+    val syncFailed: Boolean = false
 )
 
 /** Builds the queue entry for a workout that was just ended. */
@@ -185,7 +190,7 @@ fun PendingWorkout.toSummary(): WorkoutSummary {
     val minutes = elapsedSeconds / 60
     return WorkoutSummary(
         id = workoutId,
-        dateLabel = dayLabel(date) + " · WAITING TO SYNC",
+        dateLabel = dayLabel(date) + if (syncFailed) " · COULDN'T SYNC" else " · WAITING TO SYNC",
         date = date,
         title = name,
         duration = if (minutes >= 60) "${minutes / 60}h ${(minutes % 60).toString().padStart(2, '0')}m" else "${minutes}m",
@@ -250,6 +255,11 @@ object PendingWorkoutStore {
     /** The fun-name card (or a rename) picked a new name before it uploaded. */
     suspend fun rename(workoutId: Int, name: String) = withContext(Dispatchers.IO) {
         save(all.map { if (it.workoutId == workoutId) it.copy(name = name) else it })
+    }
+
+    /** See [PendingWorkout.syncFailed]. */
+    suspend fun markFailed(workoutId: Int) = withContext(Dispatchers.IO) {
+        save(all.map { if (it.workoutId == workoutId) it.copy(syncFailed = true) else it })
     }
 
     suspend fun remove(workoutId: Int) = withContext(Dispatchers.IO) {
@@ -347,6 +357,12 @@ object OfflineSync {
                     // The workout was deleted on the server - nothing to save it into.
                     Log.w("OfflineSync", "Workout ${pending.workoutId} no longer exists; dropping it from the queue")
                     PendingWorkoutStore.remove(pending.workoutId)
+                } else if (e.code() in 400..499 && e.code() != 408 && e.code() != 429) {
+                    // Refused for good: the same upload can't succeed on a
+                    // retry, so stop the background retries for it.
+                    Log.e("OfflineSync", "Server refused workout ${pending.workoutId} (${e.code()})", e)
+                    CrashReporting.record(e)
+                    PendingWorkoutStore.markFailed(pending.workoutId)
                 } else {
                     Log.e("OfflineSync", "Upload of workout ${pending.workoutId} failed (${e.code()})", e)
                     CrashReporting.record(e)
@@ -360,7 +376,8 @@ object OfflineSync {
             runCatching { AppDataCache.refreshAfterWorkoutEnded() }
             TrainLogWidgets.requestRefresh(context)
         }
-        PendingWorkoutStore.mine.isEmpty()
+        // Done once nothing is left that a later retry could still upload.
+        PendingWorkoutStore.mine.none { !it.syncFailed }
     }
 
     /** Tries to upload [workoutId] right now, waiting at most [timeoutMillis]
@@ -369,7 +386,7 @@ object OfflineSync {
     suspend fun syncNow(context: Context, workoutId: Int, timeoutMillis: Long = 8_000): Boolean {
         withTimeoutOrNull(timeoutMillis) { syncAll(context) }
         val uploaded = !PendingWorkoutStore.has(workoutId)
-        if (PendingWorkoutStore.mine.isNotEmpty()) schedule(context)
+        if (PendingWorkoutStore.mine.any { !it.syncFailed }) schedule(context)
         return uploaded
     }
 

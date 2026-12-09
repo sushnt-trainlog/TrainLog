@@ -1,9 +1,24 @@
+import com.google.firebase.appdistribution.gradle.firebaseAppDistribution
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.google.services)
     alias(libs.plugins.firebase.crashlytics)
+    // Sends release builds to beta testers through Firebase App Distribution.
+    alias(libs.plugins.firebase.appdistribution)
+}
+
+// Release signing details live in workoutLog/keystore.properties, which
+// git ignores, so passwords never reach the repo. Without that file the
+// release build still works, it just comes out unsigned.
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -25,8 +40,22 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (keystorePropertiesFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             // Shrinks and obfuscates the release app (smaller, harder to
             // pick apart). Keep rules for the network models are in
             // proguard-rules.pro - test a release build after changes.
@@ -36,6 +65,16 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+
+            // Beta uploads: ./gradlew assembleRelease appDistributionUploadRelease
+            // Signs in with your Firebase CLI login ("firebase login").
+            // Testers in the "beta-testers" group (Firebase console > App
+            // Distribution > Testers & Groups) get an email per upload.
+            firebaseAppDistribution {
+                artifactType = "APK"
+                releaseNotesFile = project.file("distribution/release-notes.txt").path
+                groups = "beta-testers"
+            }
         }
     }
     compileOptions {

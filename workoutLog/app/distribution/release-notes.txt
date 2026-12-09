@@ -1,0 +1,10 @@
+TrainLog beta 1.0 (build 1)
+
+Thanks for testing TrainLog! This first beta covers:
+- Logging workouts with sets, reps and weight, online or offline
+- Exercise history, graphs and estimated 1RM PRs
+- The "This week" card and muscle recovery
+- Home-screen widgets
+- A guided tour of the app for first-time users
+
+Please report anything that looks wrong, crashes, or feels confusing. A screenshot and a short note on what you were doing helps a lot.

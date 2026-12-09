@@ -122,7 +122,13 @@ object NetworkClient {
     private val json = Json { ignoreUnknownKeys = true }
 
     private val loggingInterceptor = HttpLoggingInterceptor().apply {
-        level = HttpLoggingInterceptor.Level.BODY
+        // Full bodies (weights, workouts, profile) only in debug builds;
+        // release builds log nothing, so no health data ends up in logcat.
+        level = if (com.example.workoutlog_androidstudio.BuildConfig.DEBUG) {
+            HttpLoggingInterceptor.Level.BODY
+        } else {
+            HttpLoggingInterceptor.Level.NONE
+        }
         redactHeader("Authorization")
     }
 

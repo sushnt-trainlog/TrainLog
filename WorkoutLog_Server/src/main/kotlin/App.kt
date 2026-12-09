@@ -1,6 +1,19 @@
 package org.example
 
-import com.auth0.jwk.JwkProviderBuilder
+import com.auth0.jwk.Jwk
+import com.auth0.jwk.JwkProvider
+import com.auth0.jwk.SigningKeyNotFoundException
+import com.auth0.jwk.UrlJwkProvider
+import io.ktor.server.plugins.compression.Compression
+import io.ktor.server.plugins.compression.gzip
+import io.ktor.server.plugins.compression.minimumSize
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
+import io.ktor.server.plugins.calllogging.CallLogging
+import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.request.path
+import org.slf4j.LoggerFactory
+import org.slf4j.event.Level
 import com.auth0.jwt.interfaces.Payload
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -46,6 +59,7 @@ import org.jetbrains.exposed.v1.jdbc.SchemaUtils
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
@@ -68,6 +82,15 @@ import java.util.concurrent.TimeUnit
  *  so this still runs against your local Postgres with no env vars set at all,
  *  but picks up Railway's (or any host's) real values automatically once deployed. */
 private fun env(key: String, default: String): String = System.getenv(key) ?: default
+
+/** Server-wide log. Shows up in Railway's deploy logs (see logback.xml). */
+private val log = LoggerFactory.getLogger("TrainLog")
+
+/** True when [this] (or anything it wraps) is Postgres refusing a duplicate
+ *  value on a unique index (SQLSTATE 23505) - the user's to fix, not a bug. */
+internal fun Throwable.isUniqueViolation(): Boolean =
+    generateSequence(this) { it.cause }.take(10)
+        .any { it is java.sql.SQLException && it.sqlState == "23505" }
 
 private fun databaseUrl(): String {
     val host = env("PGHOST", "localhost")
@@ -513,12 +536,29 @@ fun Application.module() {
     val firebaseProjectId = System.getenv("FIREBASE_PROJECT_ID")?.takeIf { it.isNotBlank() }
         ?: error("FIREBASE_PROJECT_ID is not set - set it to your Firebase project's id (Project settings > General).")
 
-    Database.connect(
-        url = databaseUrl(),
-        driver = "org.postgresql.Driver",
-        user = env("PGUSER", "postgres"),
+    // On Railway the database settings must come from its variables - never
+    // fall back to a localhost database with the default password there.
+    if (System.getenv("RAILWAY_ENVIRONMENT") != null) {
+        val missing = listOf("PGHOST", "PGPASSWORD").filter { System.getenv(it).isNullOrBlank() }
+        check(missing.isEmpty()) { "Database variables not set on Railway: ${missing.joinToString()}" }
+    }
+
+    // A small pool of reused connections, instead of opening a brand-new
+    // Postgres connection for every transaction (most requests run several).
+    val dataSource = HikariDataSource(HikariConfig().apply {
+        jdbcUrl = databaseUrl()
+        driverClassName = "org.postgresql.Driver"
+        username = env("PGUSER", "postgres")
         password = env("PGPASSWORD", "postgres")
-    )
+        maximumPoolSize = env("DB_POOL_SIZE", "10").toIntOrNull() ?: 10
+        minimumIdle = 2
+        connectionTimeout = 10_000
+        // The database can still be starting when this app boots - let
+        // waitForDatabase() below do the waiting instead of failing here.
+        initializationFailTimeout = -1
+        poolName = "trainlog-db"
+    })
+    Database.connect(dataSource)
 
     // On a fresh deploy, Postgres can still be booting (or restarting) at the
     // exact moment this app container starts - there's no guaranteed startup
@@ -554,15 +594,38 @@ fun Application.module() {
         json()
     }
 
-    // Firebase signs its ID tokens with rotating keys published at this URL;
-    // the provider caches them (and rate-limits re-fetches) so verifying a
-    // token is a local signature check, not a network call per request.
-    val jwkProvider = JwkProviderBuilder(
+    // One line per request in the logs: method, path, status and time taken.
+    // Never bodies or headers, so no health data or tokens are logged.
+    install(CallLogging) {
+        level = Level.INFO
+        filter { call -> call.request.path() != "/health" }
+    }
+
+    // Anything a route didn't handle: log it with its stack trace (so it
+    // shows up in Railway's logs) and send the app a plain 500.
+    install(StatusPages) {
+        exception<Throwable> { call, cause ->
+            log.error("Unhandled error on ${call.request.httpMethod.value} ${call.request.path()}", cause)
+            call.respondText("something went wrong on the server", status = HttpStatusCode.InternalServerError)
+        }
+    }
+
+    // Big JSON answers (workout summaries, history, progress) are gzipped -
+    // usually 5-10x smaller. OkHttp in the app asks for gzip and unzips it
+    // on its own, so the app needs no change.
+    install(Compression) {
+        gzip {
+            minimumSize(1024)
+        }
+    }
+
+    // Firebase signs its ID tokens with rotating keys published at this URL.
+    // FirebaseKeys keeps the whole key set and re-reads it at most once a
+    // minute, so tokens with made-up key ids can't use up the re-fetches
+    // and lock out real sign-ins after Google rotates its keys.
+    val jwkProvider = FirebaseKeys(
         URI("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com").toURL()
     )
-        .cached(10, 24, TimeUnit.HOURS)
-        .rateLimited(10, 1, TimeUnit.MINUTES)
-        .build()
 
     install(Authentication) {
         jwt("firebase") {
@@ -581,9 +644,21 @@ fun Application.module() {
     }
 
     routing {
-        // A single test route to prove the server is alive, before we wire in the database.
+        // Public liveness check for Railway and uptime monitors: answers OK only
+        // when the database answers too, 503 otherwise.
         get("/health") {
-            call.respondText("OK")
+            val dbUp = try {
+                transaction { Users.selectAll().limit(1).toList() }
+                true
+            } catch (e: Exception) {
+                log.warn("Health check: database unreachable: ${e.message}")
+                false
+            }
+            if (dbUp) {
+                call.respondText("OK")
+            } else {
+                call.respondText("database unavailable", status = HttpStatusCode.ServiceUnavailable)
+            }
         }
 
         // Everything below needs a valid Firebase ID token (see the
@@ -607,9 +682,12 @@ fun Application.module() {
                     // when the latest of those started.
                     val workoutsByExercise = HashMap<Int, MutableSet<Int>>()
                     val lastStart = HashMap<Int, LocalDateTime>()
+                    // One row per (exercise, workout) pair - not one per set,
+                    // and only the three columns needed.
                     (SetEntries innerJoin Workouts)
-                        .selectAll()
+                        .select(SetEntries.exerciseId, SetEntries.workoutId, Workouts.startedAt)
                         .where { (Workouts.userId eq me) and Workouts.endedAt.isNotNull() }
+                        .withDistinct()
                         .forEach { row ->
                             val exerciseId = row[SetEntries.exerciseId]
                             workoutsByExercise.getOrPut(exerciseId) { HashSet() }.add(row[SetEntries.workoutId])
@@ -711,8 +789,9 @@ fun Application.module() {
                         )
                     }
                 } catch (e: Exception) {
-                    // Most likely a duplicate name - Exercises.name has a unique index.
-                    null
+                    // A duplicate name (Exercises.name has a unique index) is
+                    // the user's to fix; anything else is a real server error.
+                    if (e.isUniqueViolation()) null else throw e
                 }
 
                 if (created == null) {
@@ -1000,8 +1079,9 @@ fun Application.module() {
                         loadTemplateDetail(newTemplateId, me, zone)
                     }
                 } catch (e: Exception) {
-                    // Most likely a duplicate name - WorkoutTemplates.name has a unique index.
-                    null
+                    // A duplicate name (WorkoutTemplates.name has a unique
+                    // index); anything else is a real server error.
+                    if (e.isUniqueViolation()) null else throw e
                 }
 
                 if (created == null) {
@@ -1101,8 +1181,9 @@ fun Application.module() {
                         loadTemplateDetail(templateId, me, zone)
                     }
                 } catch (e: Exception) {
-                    // Most likely a duplicate name - WorkoutTemplates.name has a unique index.
-                    "clash"
+                    // A duplicate name (WorkoutTemplates.name has a unique
+                    // index); anything else is a real server error.
+                    if (e.isUniqueViolation()) "clash" else throw e
                 }
 
                 when (result) {
@@ -1212,7 +1293,7 @@ fun Application.module() {
                         newTemplateId
                     }
                 } catch (e: Exception) {
-                    "duplicate"
+                    if (e.isUniqueViolation()) "duplicate" else throw e
                 }
 
                 when (result) {
@@ -2249,11 +2330,11 @@ private fun waitForDatabase(maxAttempts: Int = 15, delayMillis: Long = 2000) {
                 env("PGUSER", "postgres"),
                 env("PGPASSWORD", "postgres")
             ).close()
-            println("Connected to the database on attempt $attempt.")
+            log.info("Connected to the database on attempt $attempt.")
             return
         } catch (e: Exception) {
             lastError = e
-            println("Database not ready yet (attempt $attempt/$maxAttempts): ${e.message}")
+            log.warn("Database not ready yet (attempt $attempt/$maxAttempts): ${e.message}")
             Thread.sleep(delayMillis)
         }
     }
@@ -2850,9 +2931,19 @@ private class RateWindow(var startedAtMs: Long, var requests: Int, var writes: I
 
 private val rateWindows = ConcurrentHashMap<String, RateWindow>()
 
-/** true if [uid] may make another request (and counts it). */
-private fun allowRequest(uid: String, isWrite: Boolean): Boolean {
-    val nowMs = System.currentTimeMillis()
+/** When idle accounts were last dropped from [rateWindows]. */
+@Volatile private var lastRateSweepMs = 0L
+
+/** true if [uid] may make another request (and counts it). The limits are
+ *  kept in this server's memory: they reset on a redeploy, and with more
+ *  than one server instance each would count separately. */
+internal fun allowRequest(uid: String, isWrite: Boolean, nowMs: Long = System.currentTimeMillis()): Boolean {
+    // Once a minute, forget accounts with no request in the last two
+    // minutes, so the map only ever holds recently active accounts.
+    if (nowMs - lastRateSweepMs >= 60_000) {
+        lastRateSweepMs = nowMs
+        rateWindows.entries.removeIf { nowMs - it.value.startedAtMs >= 120_000 }
+    }
     val window = rateWindows.compute(uid) { _, existing ->
         if (existing == null || nowMs - existing.startedAtMs >= 60_000) RateWindow(nowMs, 0, 0) else existing
     }!!
@@ -2904,14 +2995,14 @@ private val RequestGuard = createRouteScopedPlugin("RequestGuard") {
 }
 
 /** A set's numbers are believable. Same rules everywhere a set comes in. */
-private fun validSet(setNumber: Int, reps: Int, weightKg: Double?, loggedAtSeconds: Int?): Boolean =
+internal fun validSet(setNumber: Int, reps: Int, weightKg: Double?, loggedAtSeconds: Int?): Boolean =
     setNumber in 1..MAX_SETS_PER_WORKOUT &&
         reps in 0..10_000 &&
         (weightKg == null || (weightKg.isFinite() && weightKg in 0.0..2_000.0)) &&
         (loggedAtSeconds == null || loggedAtSeconds in 0..(7 * 24 * 3600))
 
 /** Trimmed text, or null when it's blank or longer than [max]. */
-private fun cleanText(value: String, max: Int): String? = value.trim().takeIf { it.isNotEmpty() && it.length <= max }
+internal fun cleanText(value: String, max: Int): String? = value.trim().takeIf { it.isNotEmpty() && it.length <= max }
 
 /** Workouts this user started in the last 24 hours. Inside a transaction. */
 private fun workoutsStartedToday(me: Int): Long =
@@ -3619,8 +3710,45 @@ private fun postJson(url: String, body: String, bearer: String? = null) {
     notifyClient.sendAsync(request, java.net.http.HttpResponse.BodyHandlers.discarding())
         .whenComplete { response, error ->
             when {
-                error != null -> println("Feedback notification failed: ${error.message}")
-                response.statusCode() >= 300 -> println("Feedback notification refused: HTTP ${response.statusCode()}")
+                error != null -> log.warn("Feedback notification failed: ${error.message}")
+                response.statusCode() >= 300 -> log.warn("Feedback notification refused: HTTP ${response.statusCode()}")
             }
         }
+}
+
+
+/**
+ * Firebase's public signing keys, for checking ID tokens. Keeps the whole
+ * published set; a token whose key id isn't in it triggers a re-read, but
+ * at most once a minute (and the set is refreshed every 6 hours anyway).
+ * Google publishes a new key hours before signing with it, so real tokens
+ * almost never miss; made-up key ids just fail without costing anything.
+ */
+internal class FirebaseKeys(url: java.net.URL) : JwkProvider {
+    private val source = UrlJwkProvider(url)
+    @Volatile private var keys: Map<String, Jwk> = emptyMap()
+    @Volatile private var fetchedAtMs = 0L
+
+    override fun get(keyId: String?): Jwk {
+        val now = System.currentTimeMillis()
+        if (now - fetchedAtMs > TimeUnit.HOURS.toMillis(6)) refresh(now)
+        keys[keyId]?.let { return it }
+        synchronized(this) {
+            keys[keyId]?.let { return it }
+            if (now - fetchedAtMs >= 60_000) refresh(now)
+        }
+        return keys[keyId] ?: throw SigningKeyNotFoundException("No Firebase key with id $keyId", null)
+    }
+
+    @Synchronized
+    private fun refresh(now: Long) {
+        if (now - fetchedAtMs < 60_000 && keys.isNotEmpty()) return
+        fetchedAtMs = now
+        try {
+            keys = source.all.filter { it.id != null }.associateBy { it.id }
+        } catch (e: Exception) {
+            log.warn("Couldn't refresh Firebase signing keys: ${e.message}")
+            fetchedAtMs = now - 55_000 // try again in about 5 seconds
+        }
+    }
 }

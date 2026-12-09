@@ -25,6 +25,15 @@ dependencies {
     implementation("io.ktor:ktor-serialization-kotlinx-json:3.5.2")
     implementation("io.ktor:ktor-server-auth:3.5.2")
     implementation("io.ktor:ktor-server-auth-jwt:3.5.2")
+    // One log line per request, and errors logged instead of lost.
+    implementation("io.ktor:ktor-server-call-logging:3.5.2")
+    implementation("io.ktor:ktor-server-status-pages:3.5.2")
+    // gzip for large responses.
+    implementation("io.ktor:ktor-server-compression:3.5.2")
+    // Where all log lines go (configured in src/main/resources/logback.xml).
+    implementation("ch.qos.logback:logback-classic:1.5.18")
+    // Pool of reused database connections.
+    implementation("com.zaxxer:HikariCP:6.3.0")
 }
 
 application {

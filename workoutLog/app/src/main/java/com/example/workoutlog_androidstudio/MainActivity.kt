@@ -460,7 +460,11 @@ class MainActivity : ComponentActivity() {
                     if (ActiveWorkoutState.workout != null) AppTour.done(TourStep.START)
                 }
 
+                val tabBackdrop = rememberBackdropState()
                 Box(modifier = Modifier.fillMaxSize().background(AppBackground)) {
+                    // The four tabs are drawn through backdropSource so the
+                    // glass tab dock below can blur whatever scrolls under it.
+                    Box(modifier = Modifier.fillMaxSize().backdropSource(tabBackdrop)) {
                     // All three tabs are always in the composition, just
                     // shifted off to the side when not selected (via
                     // graphicsLayer, computed from the box's own measured
@@ -570,14 +574,17 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    FloatingTabBar(
-                        selectedTab = selectedTab,
+                    }
+
+                    GlassDockTabBar(
+                        selectedIndex = selectedTab.ordinal,
                         // Tapping the tab you're on scrolls it back to the top.
-                        onSelectTab = { tab -> if (tab == selectedTab) TabReselect.reselect(tab.ordinal) else selectedTab = tab },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = 16.dp)
+                        onSelectIndex = { index ->
+                            val tab = MainTab.entries[index]
+                            if (tab == selectedTab) TabReselect.reselect(tab.ordinal) else selectedTab = tab
+                        },
+                        backdrop = tabBackdrop,
+                        modifier = Modifier.align(Alignment.BottomCenter)
                     )
 
                     // Whichever chevron-reached screen is on top of the stack,
@@ -911,118 +918,6 @@ class MainActivity : ComponentActivity() {
             // Consumed - don't start it again if the activity is recreated.
             intent.action = null
         }
-    }
-}
-
-/** A single floating pill - not a full-width Material NavigationBar - holding
- *  the tab icons side by side. A soft rounded highlight slides behind
- *  whichever icon is selected.
- *
- *  Both the highlight and the icons are positioned from the same two
- *  numbers - [slotWidth] and [indicatorSize] - instead of the highlight's
- *  position being measured off the icon's real on-screen bounds; computing
- *  both from one shared layout guarantees they always land in the same
- *  place. The indicator (46dp) is taller than the icon row (24dp), so both
- *  are explicitly centered with the same [Alignment.CenterStart] - leaving
- *  the Row at its default top-aligned placement, while the taller indicator
- *  sits centered, was exactly what made them look misaligned before. */
-@Composable
-private fun FloatingTabBar(
-    selectedTab: MainTab,
-    onSelectTab: (MainTab) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val slotWidth = 64.dp
-    val indicatorSize = 46.dp
-
-    val targetOffsetX = (slotWidth * selectedTab.ordinal) + (slotWidth - indicatorSize) / 2
-    val animatedOffsetX by animateDpAsState(
-        targetValue = targetOffsetX,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "tabIndicatorX"
-    )
-
-    Box(
-        modifier = modifier
-            .shadow(
-                elevation = 24.dp,
-                shape = RoundedCornerShape(36.dp),
-                ambientColor = Color.Black.copy(alpha = 0.7f),
-                spotColor = Color.Black.copy(alpha = 0.7f)
-            )
-            .clip(RoundedCornerShape(36.dp))
-            .background(AppSurface)
-            .border(1.dp, AppBorder, RoundedCornerShape(36.dp))
-            .padding(horizontal = 10.dp, vertical = 10.dp)
-    ) {
-        // The sliding highlight, drawn behind the Row of icons below it.
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .offset(x = animatedOffsetX)
-                .size(indicatorSize)
-                .background(AppSurfaceVariant, CircleShape)
-        )
-
-        Row(
-            modifier = Modifier.align(Alignment.CenterStart),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TabBarItem(
-                label = "Home",
-                icon = Icons.Filled.Home,
-                selected = selectedTab == MainTab.HOME,
-                onClick = { onSelectTab(MainTab.HOME) },
-                modifier = Modifier.width(slotWidth)
-            )
-            TabBarItem(
-                label = "Workouts",
-                icon = Icons.Filled.FitnessCenter,
-                selected = selectedTab == MainTab.WORKOUTS,
-                onClick = { onSelectTab(MainTab.WORKOUTS) },
-                modifier = Modifier.width(slotWidth)
-            )
-            TabBarItem(
-                label = "Progress",
-                icon = Icons.Filled.Insights,
-                selected = selectedTab == MainTab.PROGRESS,
-                onClick = { onSelectTab(MainTab.PROGRESS) },
-                modifier = Modifier.width(slotWidth)
-            )
-            TabBarItem(
-                label = "Profile",
-                icon = Icons.Filled.Person,
-                selected = selectedTab == MainTab.PROFILE,
-                onClick = { onSelectTab(MainTab.PROFILE) },
-                modifier = Modifier.width(slotWidth)
-            )
-        }
-    }
-}
-
-@Composable
-private fun TabBarItem(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val tint = if (selected) AppAccent else AppTextMuted
-    Box(
-        modifier = modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = onClick
-        ),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(24.dp)
-        )
     }
 }
 

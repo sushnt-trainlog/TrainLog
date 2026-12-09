@@ -13,6 +13,12 @@ import com.example.workoutlog_androidstudio.api.WorkoutTemplateDetailResponse
 import com.example.workoutlog_androidstudio.api.WorkoutTemplateSummaryResponse
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -88,24 +94,61 @@ object AppDataCache {
 
     /** Loads the saved copies (once per process). Called from MainActivity,
      *  the widgets and the sync worker. */
+    /** Completes once the saved copies have been read from disk (see init). */
+    private val diskLoaded = CompletableDeferred<Unit>()
+    private val diskScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Bumped by clear(), so a disk read that finishes after a sign-out
+     *  never puts the previous account's data back. */
+    @Volatile private var generation = 0
+
     fun init(context: Context) {
         if (initialized) return
         initialized = true
         DiskCache.init(context)
         PendingWorkoutStore.init(context)
-        serverSummaries = DiskCache.read("summaries", summariesSerializer)
-        exercises = exercises ?: DiskCache.read("exercises", exercisesSerializer)
+        // The profile is small and decides the first screen (onboarding or
+        // the app), so it's read right away.
         profile = profile ?: DiskCache.read("profile", ProfileResponse.serializer())
-        templates = templates ?: DiskCache.read("templates", templatesSerializer)
-        workoutDetails = DiskCache.read("workout_details", detailsSerializer).orEmpty() + workoutDetails
-        templateDetails = DiskCache.read("template_details", templateDetailsSerializer).orEmpty() + templateDetails
-        exerciseHistories = DiskCache.read("exercise_histories", historiesSerializer).orEmpty() + exerciseHistories
-        publishSummaries()
+        // Everything else (workout list, details, histories - can be a few
+        // MB on a big account) is read off the main thread, so app start
+        // never waits on the disk. Screens show it as soon as it's in.
+        val startedIn = generation
+        diskScope.launch {
+            try {
+                val summaries = DiskCache.read("summaries", summariesSerializer)
+                val savedExercises = DiskCache.read("exercises", exercisesSerializer)
+                val savedTemplates = DiskCache.read("templates", templatesSerializer)
+                val details = DiskCache.read("workout_details", detailsSerializer).orEmpty()
+                val savedTemplateDetails = DiskCache.read("template_details", templateDetailsSerializer).orEmpty()
+                val histories = DiskCache.read("exercise_histories", historiesSerializer).orEmpty()
+                withContext(Dispatchers.Main) {
+                    if (generation != startedIn) return@withContext
+                    // Anything fetched from the server meanwhile wins.
+                    serverSummaries = serverSummaries ?: summaries
+                    exercises = exercises ?: savedExercises
+                    templates = templates ?: savedTemplates
+                    workoutDetails = details + workoutDetails
+                    templateDetails = savedTemplateDetails + templateDetails
+                    exerciseHistories = histories + exerciseHistories
+                    publishSummaries()
+                }
+            } finally {
+                diskLoaded.complete(Unit)
+            }
+        }
+    }
+
+    /** Waits for init's disk read, so a load never goes to the network (or
+     *  fails offline) just because the saved copy wasn't read yet. */
+    private suspend fun awaitDiskLoaded() {
+        if (initialized) diskLoaded.await()
     }
 
     /** Forgets everything. Called on logout so the next person to sign in on
      *  this phone never sees the previous account's workouts or profile. */
     fun clear() {
+        generation++
         workoutSummaries = null
         serverSummaries = null
         exercises = null
@@ -153,7 +196,9 @@ object AppDataCache {
      * else fetch (and save); if that fails, what's in memory/on disk; else
      * the error.
      */
-    private suspend fun <T : Any> load(key: String, force: Boolean, current: T?, fetch: suspend () -> T, keep: (T) -> Unit): T {
+    private suspend fun <T : Any> load(key: String, force: Boolean, currentValue: () -> T?, fetch: suspend () -> T, keep: (T) -> Unit): T {
+        awaitDiskLoaded()
+        val current = currentValue()
         if (!force && current != null && key in fresh) return current
         return try {
             val fetched = fetch()
@@ -171,6 +216,7 @@ object AppDataCache {
         if (map.size <= MAX_SAVED_DETAILS) map else map.entries.toList().takeLast(MAX_SAVED_DETAILS).associate { it.key to it.value }
 
     suspend fun loadWorkoutSummaries(force: Boolean = false): List<WorkoutSummary> {
+        awaitDiskLoaded()
         val current = workoutSummaries
         if (!force && current != null && "summaries" in fresh) return current
         return try {
@@ -192,19 +238,19 @@ object AppDataCache {
     }
 
     suspend fun loadExercises(force: Boolean = false): List<ExerciseResponse> =
-        load("exercises", force, exercises, { NetworkClient.workoutApi.getExercises() }) {
+        load("exercises", force, { exercises }, { NetworkClient.workoutApi.getExercises() }) {
             exercises = it
             DiskCache.write("exercises", exercisesSerializer, it)
         }
 
     suspend fun loadProfile(force: Boolean = false): ProfileResponse =
-        load("profile", force, profile, { NetworkClient.workoutApi.getProfile() }) {
+        load("profile", force, { profile }, { NetworkClient.workoutApi.getProfile() }) {
             profile = it
             DiskCache.write("profile", ProfileResponse.serializer(), it)
         }
 
     suspend fun loadTemplates(force: Boolean = false): List<WorkoutTemplateSummaryResponse> =
-        load("templates", force, templates, { NetworkClient.workoutApi.getWorkoutTemplates() }) {
+        load("templates", force, { templates }, { NetworkClient.workoutApi.getWorkoutTemplates() }) {
             templates = it
             DiskCache.write("templates", templatesSerializer, it)
         }
@@ -212,13 +258,13 @@ object AppDataCache {
     suspend fun loadWorkoutDetail(id: Int, force: Boolean = false): WorkoutDetailResponse =
         // Not uploaded yet: its sets are on the phone, not the server.
         PendingWorkoutStore.mine.firstOrNull { it.workoutId == id }?.toDetail()
-            ?: load("workout:$id", force, workoutDetails[id], { NetworkClient.workoutApi.getWorkoutDetail(id) }) {
+            ?: load("workout:$id", force, { workoutDetails[id] }, { NetworkClient.workoutApi.getWorkoutDetail(id) }) {
             workoutDetails = trimmed(workoutDetails - id + (id to it))
             DiskCache.write("workout_details", detailsSerializer, workoutDetails)
         }
 
     suspend fun loadTemplateDetail(id: Int, force: Boolean = false): WorkoutTemplateDetailResponse =
-        load("template:$id", force, templateDetails[id], { NetworkClient.workoutApi.getWorkoutTemplate(id) }) {
+        load("template:$id", force, { templateDetails[id] }, { NetworkClient.workoutApi.getWorkoutTemplate(id) }) {
             templateDetails = trimmed(templateDetails - id + (id to it))
             DiskCache.write("template_details", templateDetailsSerializer, templateDetails)
         }
@@ -226,7 +272,7 @@ object AppDataCache {
     // Keyed by exerciseId - the weight-progression history used by the
     // exercise's growth-chart screen (and "last time" numbers in a workout).
     suspend fun loadExerciseHistory(exerciseId: Int, force: Boolean = false): ExerciseHistoryResponse =
-        load("history:$exerciseId", force, exerciseHistories[exerciseId], { NetworkClient.workoutApi.getExerciseHistory(exerciseId) }) {
+        load("history:$exerciseId", force, { exerciseHistories[exerciseId] }, { NetworkClient.workoutApi.getExerciseHistory(exerciseId) }) {
             exerciseHistories = trimmed(exerciseHistories - exerciseId + (exerciseId to it))
             DiskCache.write("exercise_histories", historiesSerializer, exerciseHistories)
         }

@@ -100,7 +100,15 @@ fun DeleteAccountSheet(visible: Boolean, onDismiss: () -> Unit) {
                         // fails halfway, there's never a login left pointing
                         // at nothing, or data left with no way to delete it.
                         NetworkClient.workoutApi.deleteAccount()
-                        AuthManager.deleteFirebaseAccount()
+                        try {
+                            AuthManager.deleteFirebaseAccount()
+                        } catch (e: Exception) {
+                            // The data is already gone. Staying signed in
+                            // would quietly start a fresh empty account on
+                            // the next request, so sign out either way.
+                            CrashReporting.record(e)
+                            AuthManager.signOut()
+                        }
                         // Deleting the Firebase user signs out, which swaps
                         // the whole app for the login screen.
                     } catch (e: Exception) {
